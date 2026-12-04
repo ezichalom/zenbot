@@ -14,6 +14,8 @@ Particularidades:
 
 import re
 
+from acessorios import eh_acessorio, normaliza
+
 JPY_TO_BRL = 0.035
 
 CARTIER_MAX_COMPRA_BRL = 16_000
@@ -40,19 +42,10 @@ JOIA = ["リング", "指輪", "ring", "ネックレス", "necklace", "ペンダ
         "ピアス", "イヤリング", "earring", "バングル", "bangle", "ブローチ", "brooch",
         "ブレスレット", "チャーム", "charm", "カフス"]
 
-# ── Acessório avulso / tranqueira / livro ──
-ACESSORIO = [
-    "時計バンド", "時計ベルト", "バンドのみ", "ベルトのみ", "ストラップ", "strap",
-    "尾錠", "バックル", "dバックル", "buckle", "clasp", "中留",
-    "駒", "コマ", "link", "アジャスト",
-    "交換用", "替えベルト", "純正ベルト", "純正バンド", "ラバーベルト単体",
-    "ボックス", "box only", "箱のみ", "空箱", "保証書のみ", "冊子",
-    "工具", "ばね棒", "スタンド", "ホルダー", "収納", "ウォッチワインダー",
-    "メンテナンス", "キット", "クリーニング", "時計用",
-    "マスターブック", "ブック", "book", "単行本","文庫本", "書籍", "雑誌", "カタログ", "catalog",
-    "帽子", "キャップ", "ステッカー", "キーホルダー", "ノベルティ", "ポスター",
-    "文字盤のみ", "ケースのみ", "針のみ", "部品取り", "パーツ",
-]
+# (ACESSORIO removida — ver acessorios.py) 
+
+# Só peça (o resto dos acessórios fica em acessorios.py)
+PECAS = ["文字盤のみ", "ケースのみ", "針のみ", "部品取り", "パーツ"]
 
 FALSO = ["レプリカ", "replica", "偽物", "fake", "コピー", "社外品", "aftermarket"]
 FEMININO = ["レディース", "ladies", "lady's", "女性用", "婦人"]
@@ -77,7 +70,7 @@ def cartier_evaluate(title, price_jpy, description="", is_auction=False):
       { linha, ref, preco_brl, classificacao }
     classificacao ∈ {PRIORIDADE, ANALISAR, JUNK}
     """
-    t = (title or "").lower()
+    t = normaliza(title)
     if not is_cartier(t):
         return None
 
@@ -87,7 +80,7 @@ def cartier_evaluate(title, price_jpy, description="", is_auction=False):
         return None
 
     # Bloqueios duros
-    if any(a in t for a in ACESSORIO):
+    if eh_acessorio(t) or any(p in t for p in PECAS):
         return None
     if any(f in t for f in FALSO):
         return None

@@ -23,7 +23,9 @@ import asyncio
 import logging
 import re
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+from functools import lru_cache
+import time as _time
 
 from telegram import Bot
 from telegram.error import RetryAfter, TimedOut
@@ -33,6 +35,7 @@ from zenmarket_stream import search as zen_search, STORE
 import grand_seiko as gs
 import omega as om
 import cartier as ct
+from acessorios import eh_acessorio, normaliza
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("zenbot")
@@ -65,7 +68,8 @@ POLL_INTERVAL = int(os.getenv("POLL_INTERVAL", "1200"))  # 20 min — reduz volu
 # com um resumo (buscas OK, itens novos). Assim você sabe que está rodando —
 # e recebe um ALERTA imediato se começar a falhar de forma persistente.
 HEARTBEAT_HOURS = float(os.getenv("HEARTBEAT_HOURS", "6"))
-_hb_stats = {"ok": 0, "novos": 0, "erros": 0, "last": 0.0, "alerted_down": False}
+_hb_stats = {"ok": 0, "novos": 0, "erros": 0, "last": 0.0, "alerted_down": False,
+             "inicio": __import__("time").time(), "last_ok_ts": 0.0, "last_cycle_ts": 0.0}
 
 bot = Bot(token=TOKEN)
 
@@ -152,7 +156,22 @@ cursor.execute("""
         ts      TEXT
     )
 """)
+cursor.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
+cursor.execute("CREATE INDEX IF NOT EXISTS idx_price_history_kw ON price_history(keyword)")
+# price_history crescia sem limite (cada leilão já visto gravava 1 linha por
+# ciclo). Mantém só os últimos 90 dias.
+cursor.execute("DELETE FROM price_history WHERE ts < ?",
+               ((datetime.now(timezone.utc) - timedelta(days=90)).isoformat(),))
 conn.commit()
+
+def meta_get(k):
+    cursor.execute("SELECT v FROM meta WHERE k=?", (k,))
+    row = cursor.fetchone()
+    return row[0] if row else None
+
+def meta_set(k, v):
+    cursor.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (k, str(v)))
+    conn.commit()
 
 import hashlib as _hashlib
 
@@ -220,6 +239,10 @@ def get_active_auctions():
 
 def mark_alerted(id, field):
     cursor.execute(f"UPDATE auctions SET {field}=1 WHERE id=?", (id,))
+    conn.commit()
+
+def update_auction_price(id, price):
+    cursor.execute("UPDATE auctions SET price=? WHERE id=?", (price, id))
     conn.commit()
 
 def remove_auction(id):
@@ -292,12 +315,14 @@ KEYWORDS += om.OMEGA_KEYWORDS
 KEYWORDS += ct.CARTIER_KEYWORDS
 
 BAD_WORDS = [
-    "parts","部品","box","case","empty","箱のみ",
-    "manual","冊子","only","のみ",
-    "pen","seed","card","book","reading",
+    # (comparado por token_in: "ring" não casa mais dentro de "string" etc.)
+    "parts","部品","box only","case only","empty","箱のみ","ケースのみ",
+    "manual","冊子","のみ",
+    "pen","seed","book","reading",
     "pokemon","yugioh","toy","figure",
     "ムーブメント","movement","リューズ",
-    "al29","al32",
+    # tamanhos femininos / boys que o Ezi não trabalha
+    "al29","al32","dg29","lcv29","bb23","bb26",
     # Relógios femininos / boys (títulos originais em japonês — "feminino"
     # só aparece depois da tradução, por isso bloqueamos os termos de origem):
     "レディース","レディス","ladies","lady's","ladys","女性用","婦人",
@@ -333,6 +358,7 @@ def convert(p):
         return "N/A"
     return f"¥{p:,}  (~R$ {int(p * JPY_TO_BRL):,})"
 
+@lru_cache(maxsize=4000)
 def translate(t):
     try:
         return GoogleTranslator(source="auto", target="pt").translate(t)
@@ -417,44 +443,26 @@ MUST_HAVE = [
     "bb33ss","bb38ss","bb33","bb38",
 ]
 
-# Termos de PULSEIRA/acessório de pulso: só bloqueiam se o anúncio NÃO tiver
-# sinal forte de relógio. O Bvlgari Aluminium cita "ラバーベルト" (pulseira de
-# borracha) no título — não podemos barrar o relógio por causa disso.
-STRAP_WORDS = ["belt","strap","ベルト","band","バンド","尾錠","バックル","buckle"]
+# (STRAP_WORDS removida — ver acessorios.py) 
 
-# Acessório DEFINITIVO: bloqueia sempre, mesmo citando o modelo (Diagono etc.).
-# Pulseira/elo/fivela/meio-elo — nunca é o relógio completo.
-STRAP_HARD = [
-    "駒","コマ","半コマ","ブレス","ブレスレット","bracelet","メタルブレス",
-    "ベルト用","バンド用","交換用","替えベルト","替えバンド",
-    "尾錠","バックル","dバックル","buckle","clasp","中留","中留め",
-    "コンビ ブレス","strap only","band only","link","links",
-    # não-relógio / tranqueira
-    "帽子","ニット帽","キャップ","tシャツ","shirt","パーカー",
-    "ステッカー","sticker","ポスター","poster","キーホルダー","keychain",
-    "タオル","towel","ぬいぐるみ","フィギュア","おもちゃ","雑誌","ノベルティ",
-    "景品","カレンダー","ピンバッジ","バッジ","badge",
-    # livro/revista/catálogo
-    "マスターブック","ブック","book","単行本","文庫本","書籍","雑誌","magazine","mook",
-        "カタログ","catalog","写真集","ムック","冊子","読本","ガイドブック",
-]
+# (STRAP_HARD removida — ver acessorios.py) 
 
-# Sinal forte de relógio real (marca+ref ou a palavra "relógio" em japonês):
-WATCH_SIGNAL = ["al38","ac38","sd38","waz","caz","aluminium","アルミニウム",
-                "diagono","ディアゴノ","腕時計","自動巻","クォーツ","デイト"]
+# (WATCH_SIGNAL removida — ver acessorios.py) 
+
+_REF_ESPACO = _re.compile(r"(?<![a-z0-9])(al|ac|sd|lcv|ch|bb|dg|scb)\s+(\d{2})")
 
 def valid(title, description, price, is_auction=False):
     """Filtro de qualidade: bloqueios + termo do radar + faixa de preço."""
-    t = (title or "").lower()
+    # NFKC + minúsculo, e junta ref com espaço ("AL 32 TA" → "al32 ta"),
+    # senão o "al32" (feminino) não era pego e o "al38" com espaço não casava.
+    t = _REF_ESPACO.sub(r"\1\2", normaliza(title))
 
-    if any(b in t for b in BAD_WORDS):
+    if token_in(t, BAD_WORDS):
         return False
-    # Acessório DEFINITIVO (elo/fivela/pulseira avulsa) — bloqueia sempre,
-    # mesmo que cite o modelo (ex.: "ディアゴノ ベルト 駒").
-    if any(h in t for h in STRAP_HARD):
-        return False
-    # Pulseira genérica: bloqueia só se NÃO houver sinal de relógio real.
-    if any(sw in t for sw in STRAP_WORDS) and not any(ws in t for ws in WATCH_SIGNAL):
+    # Pulseira/elo/caixa avulsos, "compatível com", livro etc.
+    # (regra compartilhada em acessorios.py — relógio completo com
+    #  "純正ブレス"/"ラバーベルト" no título passa normalmente)
+    if eh_acessorio(t):
         return False
     if not token_in(t, MUST_HAVE):
         return False
@@ -481,6 +489,7 @@ def build_link(product):
 async def send_price_drop(product, old_price):
     """Alerta quando um relógio JÁ VISTO baixa de preço (qualquer queda >= 1)."""
     new_price = product["price"]
+    destino = _destino_bvlgari(product.get("title", ""))
     diff = old_price - new_price
     pct = (diff / old_price * 100) if old_price else 0
     link = build_link(product)
@@ -496,11 +505,11 @@ async def send_price_drop(product, old_price):
     image_url = product.get("image")
     if image_url:
         try:
-            await safe_photo(chat_id=CHAT_ID, photo=image_url, caption=caption)
+            await safe_photo(chat_id=destino, photo=image_url, caption=caption)
             return
         except Exception as e:
             log.warning("Falha ao enviar foto da queda (%s); só texto.", e)
-    await safe_message(chat_id=CHAT_ID, text=caption)
+    await safe_message(chat_id=destino, text=caption)
 
 
 async def send_new_item(product, keyword):
@@ -704,7 +713,15 @@ async def send_auction_ending(item_row, hours_left):
 # ─────────────────────────────────────────────
 # BUSCA VIA API STREAM (substitui mercari() e yahoo())
 # ─────────────────────────────────────────────
-def fetch_keyword(keyword):
+# Varredura profunda: a API devolve no máx. 50 anúncios POR LOJA por página,
+# ordenados por relevância — anúncio novo pode cair na página 3, 4...
+# A página 1 roda todo ciclo; as páginas 2..DEEP_PAGES rodam a cada
+# DEEP_EVERY ciclos (padrão: a cada 6 ciclos de 20 min = 2h).
+DEEP_PAGES = int(os.getenv("DEEP_PAGES", "4"))
+DEEP_EVERY = int(os.getenv("DEEP_EVERY", "6"))
+
+
+def fetch_keyword(keyword, page=1):
     """Chamada síncrona à API stream — roda em thread pra não travar o loop.
 
     O filtro de preço vai DIRETO na API (minPrice/maxPrice): as 50 vagas de
@@ -726,147 +743,201 @@ def fetch_keyword(keyword):
         max_p = int(om.OMEGA_MAX_COMPRA_BRL / om.JPY_TO_BRL)  # ~R$10.000 em ¥
     elif keyword in ct.CARTIER_KEYWORDS:
         min_p = None
-        max_p = int(ct.CARTIER_MAX_COMPRA_BRL / ct.JPY_TO_BRL)  # ~R$10.000 em ¥
+        max_p = int(ct.CARTIER_MAX_COMPRA_BRL / ct.JPY_TO_BRL)  # ~R$16.000 em ¥
     else:
         min_p = 20_000
 
     return zen_search(
         keyword,
         stores=MONITORED_STORES,
+        page=page,
         page_size=50,
         min_price=min_p,
         max_price=max_p,
     )
 
+
+async def processar_produto(p, k, silencioso=False):
+    """Avalia um anúncio e alerta se for novo. Devolve True se era novo.
+
+    silencioso=True: grava no painel e no banco, mas NÃO manda no Telegram
+    (usado na 1ª varredura profunda, pra não despejar centenas de anúncios
+    antigos de uma vez).
+    """
+    _is_auction = p.get("bids") is not None
+    desc = p["raw"].get("description", "")
+    # Grand Seiko, Omega e Cartier têm avaliação própria (categorias separadas).
+    gs_data = gs.gs_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
+    is_gs = gs_data is not None
+    om_data = None if is_gs else om.omega_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
+    is_om = om_data is not None
+    ct_data = None if (is_gs or is_om) else ct.cartier_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
+    is_ct = ct_data is not None
+
+    uid    = f'{p["storeName"]}:{p["sku"]}'
+    source = p["storeName"].lower()
+
+    # Se não é GS/Omega/Cartier, aplica o filtro normal (Bvlgari).
+    if not is_gs and not is_om and not is_ct and not valid(p["title"], desc, p["price"], is_auction=_is_auction):
+        if _is_auction:
+            remove_auction(uid)   # lance passou do teto: para de avisar
+        return False
+
+    if seen(uid):
+        # Leilões: lance sobe, não é "queda"; só atualiza o lance
+        # atual (usado no aviso de "leilão encerrando").
+        if source == "yahooauction":
+            update_auction_price(uid, p["price"])
+            return False
+        # Preço fixo já visto: compara com o último preço registrado.
+        prev = get_sku_price(uid)
+        if prev is not None and p["price"] < prev:
+            if not silencioso:
+                await send_price_drop(p, prev)
+                await asyncio.sleep(1)
+            set_sku_price(uid, p["price"])
+            save_price_history(k, p["price"], source)
+        elif prev is None or p["price"] != prev:
+            set_sku_price(uid, p["price"])  # registra/atualiza base
+        return False
+
+    # Dedup por CONTEÚDO: mesmo relógio em outra loja = não repete.
+    # (Leilões do Yahoo escapam da dedup: cada leilão é único e o
+    #  lance muda, então continuam alertando normalmente.)
+    fp = content_fingerprint(p["title"], p["price"])
+    if source != "yahooauction" and seen_content_fp(fp):
+        save(uid)  # marca o sku pra não reprocessar, mas não alerta
+        return False
+
+    save(uid)
+    save_content_fp(fp)
+    set_sku_price(uid, p["price"])   # base para detectar quedas futuras
+    save_price_history(k, p["price"], source)
+
+    # EndTime nativo da API → salva pro monitor de leilões
+    if p.get("auctionEndTime"):
+        save_auction(uid, p["title"], p["price"],
+                     p["auctionEndTime"].isoformat(), build_link(p))
+
+    if is_gs:
+        _marca, _ref, _status, _venda = "Grand Seiko", gs_data.get("ref"), gs_data.get("classificacao"), gs_data.get("sell_range")
+        envio = send_gs_item(p, gs_data)
+    elif is_om:
+        _marca, _ref, _status, _venda = "Omega", om_data.get("ref"), om_data.get("classificacao"), None
+        envio = send_omega_item(p, om_data)
+    elif is_ct:
+        _marca, _ref, _status, _venda = "Cartier", ct_data.get("ref"), ct_data.get("classificacao"), None
+        envio = send_cartier_item(p, ct_data)
+    else:
+        _marca, _ref, _status, _venda = "Bvlgari", None, "ANALISAR", None
+        envio = send_new_item(p, k)
+
+    if silencioso:
+        envio.close()   # não envia (evita o aviso "coroutine never awaited")
+    else:
+        await envio
+
+    # Salva a oportunidade pra landing page (buffer circular).
+    try:
+        _tipo = "Leilão" if _is_auction else "Preço fixo"
+        salvar_oportunidade(
+            uid=uid, marca=_marca, ref=_ref,
+            titulo=translate(p["title"])[:120],
+            preco_brl=int(p["price"] * JPY_TO_BRL), preco_jpy=p["price"],
+            tipo=_tipo, status=_status, venda=_venda,
+            foto=p.get("image"), url=build_link(p),
+        )
+    except Exception as e:
+        log.warning("Falha ao salvar oportunidade: %s", e)
+
+    _hb_stats["novos"] += 1
+    if not silencioso:
+        await asyncio.sleep(3)   # respiro entre mensagens (evita flood control)
+    return True
+
+
 async def search_loop():
-    """Loop unificado: 1 request por keyword cobre Mercari + Yahoo Auctions."""
+    """Loop unificado: 1 request por keyword (e por página) cobre todas as lojas."""
     consecutive_errors = 0
+    ciclo = 0
 
     while True:
+        ciclo += 1
+        # 1º ciclo depois de subir já é profundo; depois, a cada DEEP_EVERY.
+        profundo = DEEP_PAGES > 1 and (ciclo - 1) % max(DEEP_EVERY, 1) == 0
+        semente = profundo and meta_get("deep_seeded") is None
+        novos_silenciosos = 0
+        paginas = range(1, DEEP_PAGES + 1) if profundo else range(1, 2)
+        if profundo:
+            log.info("Ciclo %s: varredura profunda (páginas 1-%s)%s.", ciclo, DEEP_PAGES,
+                     " — 1ª vez, páginas extras vão só pro painel" if semente else "")
+
         for k in KEYWORDS:
-            try:
-                products = await asyncio.to_thread(fetch_keyword, k)
-                consecutive_errors = 0
-                _hb_stats["ok"] += 1
-                if _hb_stats["alerted_down"]:
-                    # Estava em falha e voltou — avisa recuperação.
-                    _hb_stats["alerted_down"] = False
-                    try:
-                        await safe_message(chat_id=CHAT_ID,
-                            text="✅ Bot recuperado — buscas voltaram a funcionar.")
-                    except Exception:
-                        pass
-            except Exception as e:
-                consecutive_errors += 1
-                log.warning("Busca falhou para %r: %s", k, e)
-                # Backoff progressivo se o Cloudflare começar a bloquear
-                _hb_stats["erros"] += 1
-                if consecutive_errors >= 3:
-                    log.error("3 falhas seguidas — pausando 15 min (possível bloqueio).")
-                    if not _hb_stats["alerted_down"]:
-                        _hb_stats["alerted_down"] = True
+            for pg in paginas:
+                try:
+                    products = await asyncio.to_thread(fetch_keyword, k, pg)
+                    consecutive_errors = 0
+                    _hb_stats["ok"] += 1
+                    _hb_stats["last_ok_ts"] = _time.time()
+                    if _hb_stats["alerted_down"]:
+                        # Estava em falha e voltou — avisa recuperação.
+                        _hb_stats["alerted_down"] = False
                         try:
                             await safe_message(chat_id=CHAT_ID,
-                                text=("⚠️ ATENÇÃO: 3 buscas falharam seguidas "
-                                      "(possível bloqueio Cloudflare). O bot vai "
-                                      "tentar o CapSolver automaticamente e pausar "
-                                      "15 min. Você será avisado se recuperar."))
+                                text="✅ Bot recuperado — buscas voltaram a funcionar.")
                         except Exception:
                             pass
-                    await asyncio.sleep(900)
-                    consecutive_errors = 0
-                continue
-
-            for p in products:
-                # Grand Seiko e Omega têm avaliação própria (categorias separadas).
-                _is_auction = p.get("bids") is not None
-                gs_data = gs.gs_evaluate(p["title"], p["price"],
-                                         p["raw"].get("description", ""), is_auction=_is_auction)
-                is_gs = gs_data is not None
-                om_data = None if is_gs else om.omega_evaluate(p["title"], p["price"],
-                                         p["raw"].get("description", ""), is_auction=_is_auction)
-                is_om = om_data is not None
-                ct_data = None if (is_gs or is_om) else ct.cartier_evaluate(
-                    p["title"], p["price"], p["raw"].get("description", ""), is_auction=_is_auction)
-                is_ct = ct_data is not None
-                # Se não é GS nem Omega, aplica o filtro normal (Bvlgari etc.).
-                if not is_gs and not is_om and not is_ct and not valid(p["title"], p["raw"].get("description", ""), p["price"], is_auction=_is_auction):
-                    continue
-
-                uid    = f'{p["storeName"]}:{p["sku"]}'
-                source = p["storeName"].lower()
-
-                if seen(uid):
-                    # Leilões: lance sobe, não é "queda"; só atualiza histórico.
-                    if source == "yahooauction":
-                        save_price_history(k, p["price"], source)
-                        continue
-                    # Preço fixo já visto: compara com o último preço registrado.
-                    prev = get_sku_price(uid)
-                    if prev is not None and p["price"] < prev:
-                        await send_price_drop(p, prev)
-                        set_sku_price(uid, p["price"])
-                        save_price_history(k, p["price"], source)
-                        await asyncio.sleep(1)
-                    elif prev is None or p["price"] != prev:
-                        set_sku_price(uid, p["price"])  # registra/atualiza base
-                    continue
-
-                # Dedup por CONTEÚDO: mesmo relógio em outra loja = não repete.
-                # (Leilões do Yahoo escapam da dedup: cada leilão é único e o
-                #  lance muda, então continuam alertando normalmente.)
-                fp = content_fingerprint(p["title"], p["price"])
-                if source != "yahooauction" and seen_content_fp(fp):
-                    save(uid)  # marca o sku pra não reprocessar, mas não alerta
-                    continue
-
-                save(uid)
-                save_content_fp(fp)
-                set_sku_price(uid, p["price"])   # base para detectar quedas futuras
-                save_price_history(k, p["price"], source)
-
-                # EndTime nativo da API → salva pro monitor de leilões
-                if p.get("auctionEndTime"):
-                    save_auction(
-                        uid, p["title"], p["price"],
-                        p["auctionEndTime"].isoformat(),
-                        build_link(p),
-                    )
-
-                if is_gs:
-                    await send_gs_item(p, gs_data)
-                    _marca, _ref, _status, _venda = "Grand Seiko", gs_data.get("ref"), gs_data.get("classificacao"), gs_data.get("sell_range")
-                elif is_om:
-                    await send_omega_item(p, om_data)
-                    _marca, _ref, _status, _venda = "Omega", om_data.get("ref"), om_data.get("classificacao"), None
-                elif is_ct:
-                    await send_cartier_item(p, ct_data)
-                    _marca, _ref, _status, _venda = "Cartier", ct_data.get("ref"), ct_data.get("classificacao"), None
-                else:
-                    await send_new_item(p, k)
-                    _marca, _ref, _status, _venda = "Bvlgari", None, "ANALISAR", None
-
-                # Salva a oportunidade pra landing page (buffer circular).
-                try:
-                    _tipo = "Leilão" if p.get("bids") is not None else "Preço fixo"
-                    salvar_oportunidade(
-                        uid=uid, marca=_marca, ref=_ref,
-                        titulo=translate(p["title"])[:120],
-                        preco_brl=int(p["price"] * JPY_TO_BRL), preco_jpy=p["price"],
-                        tipo=_tipo, status=_status, venda=_venda,
-                        foto=p.get("image"), url=build_link(p),
-                    )
                 except Exception as e:
-                    log.warning("Falha ao salvar oportunidade: %s", e)
+                    consecutive_errors += 1
+                    log.warning("Busca falhou para %r (pág. %s): %s", k, pg, e)
+                    # Backoff progressivo se o Cloudflare começar a bloquear
+                    _hb_stats["erros"] += 1
+                    if consecutive_errors >= 3:
+                        log.error("3 falhas seguidas — pausando 15 min (possível bloqueio).")
+                        if not _hb_stats["alerted_down"]:
+                            _hb_stats["alerted_down"] = True
+                            try:
+                                await safe_message(chat_id=CHAT_ID,
+                                    text=("⚠️ ATENÇÃO: 3 buscas falharam seguidas "
+                                          "(possível bloqueio Cloudflare). O bot vai "
+                                          "tentar o CapSolver automaticamente e pausar "
+                                          "15 min. Você será avisado se recuperar."))
+                            except Exception:
+                                pass
+                        await asyncio.sleep(900)
+                        consecutive_errors = 0
+                    break   # pula as próximas páginas desta keyword
 
-                _hb_stats["novos"] += 1
-                await asyncio.sleep(3)   # respiro maior entre mensagens (evita flood control)
+                if not products:
+                    break   # acabaram os resultados desta keyword
 
-            await asyncio.sleep(5)       # respiro entre keywords
+                silencioso = semente and pg > 1
+                for p in products:
+                    try:
+                        if await processar_produto(p, k, silencioso=silencioso) and silencioso:
+                            novos_silenciosos += 1
+                    except Exception as e:
+                        log.warning("Falha ao processar %s:%s: %s",
+                                    p.get("storeName"), p.get("sku"), e)
+
+                await asyncio.sleep(5)       # respiro entre requisições
+
+        if semente:
+            meta_set("deep_seeded", datetime.now(timezone.utc).isoformat())
+            log.info("Varredura profunda inicial: %s anúncios novos foram pro painel.",
+                     novos_silenciosos)
+            if novos_silenciosos:
+                try:
+                    await safe_message(chat_id=CHAT_ID, text=(
+                        f"🔎 Varredura ampliada: o bot agora lê até {DEEP_PAGES} páginas "
+                        f"de resultado por busca. Achei {novos_silenciosos} anúncios que "
+                        f"estavam fora do radar — coloquei todos no painel (sem alertar "
+                        f"aqui um por um). Daqui pra frente, novidades chegam normalmente."))
+                except Exception:
+                    pass
 
         # Heartbeat periódico: sinal de vida + resumo.
-        import time as _t
-        agora = _t.time()
+        agora = _time.time()
         if agora - _hb_stats["last"] >= HEARTBEAT_HOURS * 3600:
             _hb_stats["last"] = agora
             try:
@@ -878,7 +949,8 @@ async def search_loop():
                 pass
             _hb_stats.update({"ok": 0, "novos": 0, "erros": 0})
 
-        log.info("Ciclo completo. Próximo em %ss.", POLL_INTERVAL)
+        _hb_stats["last_cycle_ts"] = _time.time()
+        log.info("Ciclo %s completo. Próximo em %ss.", ciclo, POLL_INTERVAL)
         await asyncio.sleep(POLL_INTERVAL)
 
 
@@ -994,14 +1066,30 @@ async def start_web_server():
 
     async def dados_json(request):
         ops = listar_oportunidades()
-        return web.Response(
+        resp = web.Response(
             text=_json.dumps(ops, ensure_ascii=False),
             content_type="application/json",
             headers={"Access-Control-Allow-Origin": "*"},  # deixa a página ler
         )
+        resp.enable_compression()   # ~900 KB → ~150 KB (o painel baixa a cada 3 min)
+        return resp
 
     async def health(request):
-        return web.Response(text="ok")
+        """Saúde de verdade: 200 só se uma busca deu certo recentemente.
+        Um monitor externo (ex.: UptimeRobot) consultando /health avisa
+        se o bot morrer, travar ou o Railway desligar o serviço."""
+        agora = _time.time()
+        limite = 2 * POLL_INTERVAL + 1800          # ~1h10 com poll de 20 min
+        ref = _hb_stats["last_ok_ts"] or _hb_stats["inicio"]
+        atraso = int(agora - ref)
+        corpo = _json.dumps({
+            "ok": atraso <= limite,
+            "segundos_desde_ultima_busca_ok": atraso if _hb_stats["last_ok_ts"] else None,
+            "segundos_no_ar": int(agora - _hb_stats["inicio"]),
+            "erros_desde_heartbeat": _hb_stats["erros"],
+        })
+        return web.Response(text=corpo, content_type="application/json",
+                            status=200 if atraso <= limite else 503)
 
     async def index(request):
         # serve a página se o arquivo existir; senão, um aviso simples.

@@ -12,6 +12,8 @@ classificação e os dados extras pro alerta. Alertas vão pro grupo (CHAT_ID).
 
 import re
 
+from acessorios import eh_acessorio, normaliza
+
 JPY_TO_BRL = 0.035
 
 # ── Tetos de COMPRA por referência (R$) — chave = ref SEM pontos ──
@@ -52,7 +54,7 @@ OMEGA_KEYWORDS = [
 
 # ── Detecção de referência (aceita ponto, sem ponto, .00) ──
 # Captura sequências tipo 3510.50, 351050, 3510.50.00, 2531.80.00 etc.
-_REF_RE = re.compile(r"\b(\d{4})[.\s]?(\d{2})(?:[.\s]?00)?\b")
+_REF_RE = re.compile(r"\b(\d{4})[.\s\-]?(\d{2})(?:[.\s\-]?00)?\b")
 
 # ── Exclusões (feminino, falso, só-peças) ──
 OMEGA_BAD = [
@@ -64,29 +66,7 @@ OMEGA_BAD = [
     "mission to","ミッション",
 ]
 
-# ── Acessório DEFINITIVO (bloqueia sempre) ──
-OMEGA_ACESSORIO = [
-    "時計バンド","時計ベルト","腕時計バンド","腕時計ベルト",
-    "バンド","ベルト","ストラップ","strap","band",
-    "ブレス","ブレスレット","bracelet","メタルブレス",
-    "尾錠","バックル","dバックル","buckle","clasp","deployant","中留","中留め",
-    "駒","コマ","link","links","アジャスト駒","アジャスト用",
-    "交換用","替えベルト","替えバンド","社外ベルト","社外バンド","純正ベルト","純正バンド",
-    "保護フィルム","フィルム","カバー","保護",
-    "工具","ばね棒","バネ棒","spring bar","tool",
-    "ウォッチワインダー","winder","スタンド","stand","ホルダー","holder","収納",
-    "ボックス","時計用ボックス","純正ボックス","box only","箱のみ","空箱",
-    "メンテナンス","メンテナンスキット","キット","kit","クリーニング","時計用",
-    "説明書","保証書のみ","冊子","カタログ","catalog",
-    # não-relógio / tranqueira (gorro, roupa, chaveiro, adesivo, etc.)
-    "帽子","ニット帽","キャップ","beanie","tシャツ","tシャツ","shirt","パーカー",
-    "ステッカー","sticker","シール","ポスター","poster","キーホルダー","keychain","ストラップ",
-    "マグカップ","mug","タオル","towel","ぬいぐるみ","フィギュア","おもちゃ","toy","雑誌","magazine",
-    "ノベルティ","景品","カレンダー","calendar","下敷き","ピンバッジ","バッジ","badge",
-    # livro/revista/catálogo
-    "マスターブック","ブック","book","単行本","文庫本","書籍","雑誌","magazine","mook",
-        "カタログ","catalog","写真集","ムック","冊子","読本","ガイドブック",
-]
+# (OMEGA_ACESSORIO removida — ver acessorios.py) 
 
 # ── Defeito / junk ──
 OMEGA_JUNK = ["不動","動作不良","要修理","為修理","ジャンク","junk","故障","不具合",
@@ -145,13 +125,14 @@ def omega_evaluate(title, price_jpy, description="", is_auction=False):
       { ref, linha, preco_brl, classificacao, strap_nao_orig }
     classificacao ∈ {PRIORIDADE, ANALISAR, JUNK}
     """
-    t = (title or "").lower()
+    t = normaliza(title)   # minúsculo + NFKC (ｍｍ→mm, －→-)
 
     if not is_omega(t):
         return None
 
-    # Acessório avulso → descarta
-    if any(a in t for a in OMEGA_ACESSORIO):
+    # Acessório avulso → descarta (regra compartilhada em acessorios.py:
+    # "純正ブレス"/"ベルト新品" num relógio completo NÃO bloqueia mais)
+    if eh_acessorio(t):
         return None
 
     # Swatch/MoonSwatch: bloqueia SEMPRE (colab plástica, não é Omega de valor).
