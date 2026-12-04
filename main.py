@@ -157,6 +157,12 @@ cursor.execute("""
     )
 """)
 cursor.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
+# Colunas novas do painel (linha do relógio, teto de compra, fim do leilão).
+for _col, _tipo in (("linha", "TEXT"), ("teto_brl", "INTEGER"), ("fim", "TEXT")):
+    try:
+        cursor.execute(f"ALTER TABLE oportunidades ADD COLUMN {_col} {_tipo}")
+    except sqlite3.OperationalError:
+        pass   # já existe
 cursor.execute("CREATE INDEX IF NOT EXISTS idx_price_history_kw ON price_history(keyword)")
 # price_history crescia sem limite (cada leilão já visto gravava 1 linha por
 # ciclo). Mantém só os últimos 90 dias.
@@ -258,14 +264,20 @@ JPY_TO_BRL = 0.035
 OPS_LIMIT = int(os.getenv("OPS_LIMIT", "2000"))
 
 def salvar_oportunidade(uid, marca, ref, titulo, preco_brl, preco_jpy,
-                        tipo, status, venda, foto, url):
+                        tipo, status, venda, foto, url,
+                        linha=None, teto_brl=None, fim=None):
     """Grava a oportunidade e mantém o buffer no limite (apaga as mais antigas)."""
+    if linha is None:
+        linha = linha_de(marca, titulo)
+    if teto_brl is None:
+        teto_brl = teto_de(marca, ref, linha)
     cursor.execute("""
         INSERT OR REPLACE INTO oportunidades
-        (uid, marca, ref, titulo, preco_brl, preco_jpy, tipo, status, venda, foto, url, ts)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        (uid, marca, ref, titulo, preco_brl, preco_jpy, tipo, status, venda, foto, url, ts,
+         linha, teto_brl, fim)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     """, (uid, marca, ref, titulo, preco_brl, preco_jpy, tipo, status, venda, foto, url,
-          datetime.now(timezone.utc).isoformat()))
+          datetime.now(timezone.utc).isoformat(), linha, teto_brl, fim))
     # Buffer circular: mantém só as OPS_LIMIT mais recentes.
     cursor.execute("""
         DELETE FROM oportunidades WHERE uid NOT IN (
@@ -275,12 +287,75 @@ def salvar_oportunidade(uid, marca, ref, titulo, preco_brl, preco_jpy,
     conn.commit()
 
 def listar_oportunidades():
+    """Lista pro painel. Leilão ainda ativo traz o lance atual (tabela auctions)."""
     cursor.execute("""
-        SELECT uid, marca, ref, titulo, preco_brl, preco_jpy, tipo, status, venda, foto, url, ts
-        FROM oportunidades ORDER BY ts DESC
+        SELECT o.uid, o.marca, o.ref, o.titulo, o.preco_brl, o.preco_jpy, o.tipo, o.status,
+               o.venda, o.foto, o.url, o.ts, o.linha, o.teto_brl,
+               COALESCE(o.fim, a.end_time), a.price
+        FROM oportunidades o LEFT JOIN auctions a ON a.id = o.uid
+        ORDER BY o.ts DESC
     """)
-    cols = ["uid","marca","ref","titulo","preco_brl","preco_jpy","tipo","status","venda","foto","url","ts"]
-    return [dict(zip(cols, row)) for row in cursor.fetchall()]
+    cols = ["uid","marca","ref","titulo","preco_brl","preco_jpy","tipo","status","venda",
+            "foto","url","ts","linha","teto_brl","fim","lance_jpy"]
+    out = []
+    for row in cursor.fetchall():
+        d = dict(zip(cols, row))
+        d["loja"] = d["uid"].split(":", 1)[0]
+        d["lance_brl"] = int(d["lance_jpy"] * JPY_TO_BRL) if d["lance_jpy"] else None
+        out.append(d)
+    return out
+
+
+# Linha e teto de compra (R$) de cada anúncio — mostrados no painel.
+_LINHAS = [
+    ("Omega",   ("aqua terra", "aquaterra", "アクアテラ"),               "Aqua Terra"),
+    ("Omega",   ("speedmaster", "スピードマスター", "スピマス"),           "Speedmaster"),
+    ("Omega",   ("seamaster", "シーマスター"),                           "Seamaster"),
+    ("Cartier", ("panth", "パンテール", "pantera"),                      "Panthère"),
+    ("Cartier", ("chronoscaph", "クロノスカフ", "must 21", "マスト21"),   "Chronoscaph 21"),
+    ("Bvlgari", ("aluminium", "alumínio", "aluminio", "アルミニウム",
+                 "al38", "al44", "ac38"),                               "Aluminium"),
+    ("Bvlgari", ("diagono", "ディアゴノ", "scuba", "スクーバ",
+                 "lcv", "sd38", "sd40", "ch35", "ch40"),                 "Diagono"),
+    ("Bvlgari", ("bb33", "bb38", "solotempo", "ソロテンポ"),              "Bvlgari Bvlgari"),
+]
+
+def linha_de(marca, titulo):
+    t = normaliza(titulo)
+    for m, termos, nome in _LINHAS:
+        if m == marca and any(x in t for x in termos):
+            return nome
+    return "Grand Seiko" if marca == "Grand Seiko" else None
+
+def teto_de(marca, ref, linha):
+    if marca == "Omega":
+        if ref and ref.replace(".", "") in om.OMEGA_REF_MAX_BRL:
+            return om.OMEGA_REF_MAX_BRL[ref.replace(".", "")]
+        return {"Speedmaster": om.OMEGA_GEN_SPEED_BRL, "Seamaster": om.OMEGA_GEN_SEA_BRL,
+                "Aqua Terra": om.OMEGA_GEN_AQUA_BRL}.get(linha)
+    if marca == "Cartier":
+        return {"Panthère": ct.PANTHERE_MAX_BRL,
+                "Chronoscaph 21": ct.CHRONOSCAPH_MAX_BRL}.get(linha, ct.CARTIER_MAX_COMPRA_BRL)
+    if marca == "Bvlgari":
+        return BRAND_MAX_PRICE_BRL["bvlgari"]
+    if marca == "Grand Seiko":
+        return gs.GS_REF_MAX_BRL.get((ref or "").lower(), gs.GS_CATCHALL_BRL)
+    return None
+
+
+def preencher_campos_painel():
+    """Completa linha/teto/fim nas oportunidades antigas (roda 1x ao subir)."""
+    cursor.execute("SELECT uid, marca, ref, titulo FROM oportunidades WHERE teto_brl IS NULL OR linha IS NULL")
+    linhas = cursor.fetchall()
+    for uid, marca, ref, titulo in linhas:
+        lin = linha_de(marca, titulo)
+        cursor.execute("UPDATE oportunidades SET linha=COALESCE(linha, ?), teto_brl=COALESCE(teto_brl, ?) WHERE uid=?",
+                       (lin, teto_de(marca, ref, lin), uid))
+    cursor.execute("""UPDATE oportunidades SET fim=(SELECT end_time FROM auctions a WHERE a.id=oportunidades.uid)
+                      WHERE fim IS NULL AND tipo='Leilão'""")
+    conn.commit()
+    if linhas:
+        log.info("Painel: %s oportunidades antigas ganharam linha/teto.", len(linhas))
 
 # Tetos definidos em REAIS (R$) e convertidos para ienes automaticamente.
 # Para ajustar no futuro: mude só o valor em R$ aqui embaixo.
@@ -821,15 +896,19 @@ async def processar_produto(p, k, silencioso=False):
 
     if is_gs:
         _marca, _ref, _status, _venda = "Grand Seiko", gs_data.get("ref"), gs_data.get("classificacao"), gs_data.get("sell_range")
+        _linha = "Grand Seiko"
         envio = send_gs_item(p, gs_data)
     elif is_om:
         _marca, _ref, _status, _venda = "Omega", om_data.get("ref"), om_data.get("classificacao"), None
+        _linha = om_data.get("linha")
         envio = send_omega_item(p, om_data)
     elif is_ct:
         _marca, _ref, _status, _venda = "Cartier", ct_data.get("ref"), ct_data.get("classificacao"), None
+        _linha = ct_data.get("linha")
         envio = send_cartier_item(p, ct_data)
     else:
         _marca, _ref, _status, _venda = "Bvlgari", None, "ANALISAR", None
+        _linha = linha_de("Bvlgari", p["title"])
         envio = send_new_item(p, k)
 
     if silencioso:
@@ -846,6 +925,8 @@ async def processar_produto(p, k, silencioso=False):
             preco_brl=int(p["price"] * JPY_TO_BRL), preco_jpy=p["price"],
             tipo=_tipo, status=_status, venda=_venda,
             foto=p.get("image"), url=build_link(p),
+            linha=_linha or linha_de(_marca, p["title"]),
+            fim=p["auctionEndTime"].isoformat() if p.get("auctionEndTime") else None,
         )
     except Exception as e:
         log.warning("Falha ao salvar oportunidade: %s", e)
@@ -1105,6 +1186,12 @@ async def start_web_server():
     app.router.add_get("/dados.json", dados_json)
     app.router.add_get("/health", health)
 
+    async def config_json(request):
+        return web.Response(text=_json.dumps({"jpy_brl_bot": JPY_TO_BRL,
+                                              "poll_s": POLL_INTERVAL}),
+                            content_type="application/json")
+    app.router.add_get("/config.json", config_json)
+
     runner = web.AppRunner(app)
     await runner.setup()
     port = int(os.getenv("PORT", "8080"))
@@ -1114,6 +1201,10 @@ async def start_web_server():
 
 
 async def main():
+    try:
+        preencher_campos_painel()
+    except Exception as e:
+        log.warning("Painel: falha ao completar campos antigos: %s", e)
     log.info("ZenScrapperBot v2 iniciado — API stream | %s keywords | poll=%ss",
              len(KEYWORDS), POLL_INTERVAL)
     await asyncio.gather(
