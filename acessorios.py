@@ -62,6 +62,7 @@ HARD = [
     # relógio genérico/homenagem que aparece na busca pela marca
     "オマージュ", "homage", "ファンに人気", "スタイル メッシュ",
     # outros produtos da marca que aparecem na busca
+    "ワッペン", "修理券", "ふるさと納税", "点検",
     "サングラス", "sunglass", "財布", "wallet", "香水", "perfume", "スカーフ",
     "ネックレス", "necklace", "ペンダント", "ピアス", "イヤリング", "earring",
 ]
@@ -74,7 +75,10 @@ N_ELOS = re.compile(
     r"|(?:コマ|駒)\s*[0-9]+\s*個"
     r"|(?:コマ|駒)[^\n]{0,8}?[0-9]+\s?mm"
     r"|(?:コマ|駒)[^\n]{0,10}?(?:セット|二つ|2つ)"
-    r"|\b1\d{3}/\d{3}\b"                       # código de bracelete Omega (1498/840)
+    r"|\b1\d{3}/\d{3}\b"
+    # peça avulsa: vidro/coroa/pusher/fundo vendidos sozinhos
+    r"|(?:風防|竜頭|龍頭|リューズ|プッシャー|裏蓋|ベゼル)[^\n]{0,20}?(?:未開封|のみ|単品)"
+    r"|純正品[^\n]{0,25}?(?:風防|竜頭|龍頭|リューズ|プッシャー)"                       # código de bracelete Omega (1498/840)
     r"|(?:オメガ|omega|スピードマスター|speedmaster|シーマスター|seamaster|アクアテラ"
     r"|カルティエ|cartier|パンテール|クロノスカフ|ブルガリ|bvlgari|ディアゴノ|diagono"
     r"|スクーバ|scuba|アルミニウム|aluminium)\s?用(?!品)"
@@ -88,6 +92,7 @@ SOFT = [
     "スタンド", "stand", "ホルダー", "holder", "収納",
     "ボックス", "box", "箱", "キット", "kit", "tool", "メンテナンス",
     "クリーニング", "カバー", "保護", "フィルム", "説明書", "保証書",
+    "風防", "竜頭", "龍頭", "リューズ", "プッシャー", "裏蓋",
 ]
 
 # Sinal forte de que é o RELÓGIO completo
@@ -97,7 +102,7 @@ _FORTE = re.compile(
     r"|稼働|稼動|動作品|動作確認|不動|ジャンク|電池交換"
     r"|文字盤|ダイヤル|dial"
     r"|腕時計(?!\s?(?:用|ベルト|バンド|ブレス|ストラップ))"
-    r"|\b\d{4}[.\-]\d{2}\b|\b\d{3}\.\d{2}\.\d{2}"      # refs Omega 3510.50 / 231.10.42
+    r"|(?<!\d)\d{4}[.\-]\d{2}(?!\d)|(?<!\d)\d{3}\.\d{2}\.\d{2}"      # refs Omega 3510.50 / 231.10.42
     r"|\b(?:al|ac|sd|lcv|ch|bb|dg|scb)\s?\d{2}"         # refs Bvlgari
     r"|\bw[0-9a-z]{7}\b|\bwspn\d{4}|\bwsct\d{4}"        # refs Cartier
 )

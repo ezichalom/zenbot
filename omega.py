@@ -54,7 +54,8 @@ OMEGA_KEYWORDS = [
 
 # ── Detecção de referência (aceita ponto, sem ponto, .00) ──
 # Captura sequências tipo 3510.50, 351050, 3510.50.00, 2531.80.00 etc.
-_REF_RE = re.compile(r"\b(\d{4})[.\s\-]?(\d{2})(?:[.\s\-]?00)?\b")
+# (?<!\d)/(?!\d) em vez de \b: "3513.50自動巻き" (ref colada no japonês) agora casa
+_REF_RE = re.compile(r"(?<!\d)(\d{4})[.\s\-]?(\d{2})(?:[.\s\-]?00)?(?!\d)")
 
 # ── Exclusões (feminino, falso, só-peças) ──
 OMEGA_BAD = [
