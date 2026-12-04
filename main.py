@@ -36,6 +36,8 @@ import cartier as ct
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("zenbot")
+# httpx loga a URL completa de cada chamada ao Telegram, que inclui o token.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 # ─────────────────────────────────────────────
 # ENV
@@ -88,7 +90,7 @@ async def safe_photo(**kwargs):
     """Envia foto tratando flood control; se falhar, o chamador cai pra texto."""
     for _ in range(3):
         try:
-            return await safe_photo(**kwargs)
+            return await bot.send_photo(**kwargs)
         except RetryAfter as e:
             await asyncio.sleep(e.retry_after + 1)
         except TimedOut:
