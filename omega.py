@@ -45,11 +45,16 @@ OMEGA_GEN_SPEED_BRL  = 9000
 OMEGA_GEN_SEA_BRL    = 4500
 OMEGA_GEN_AQUA_BRL   = 5000
 
+# ── Linhas ativas ──
+# 04/12/2026: Ezi pediu só Speedmaster. Seamaster / Seamaster Pro 300M /
+# Aqua Terra ficam bloqueados (tabelas mantidas acima pra religar fácil:
+# é só voltar o nome aqui e as keywords abaixo).
+OMEGA_LINHAS_ATIVAS = {"Speedmaster"}
+
 # ── Keywords de busca (amplas — as refs filtram depois) ──
 OMEGA_KEYWORDS = [
     "omega speedmaster", "オメガ スピードマスター",
-    "omega seamaster", "オメガ シーマスター",
-    "omega aqua terra", "オメガ アクアテラ",
+    # desligadas: "omega seamaster", "オメガ シーマスター", "omega aqua terra", "オメガ アクアテラ",
 ]
 
 # ── Detecção de referência (aceita ponto, sem ponto, .00) ──
@@ -106,7 +111,7 @@ def _linha(ref):
 
 def _linha_por_texto(t):
     """Quando não há ref, identifica a linha pela palavra."""
-    if "speedmaster" in t or "スピードマスター" in t:
+    if "speedmaster" in t or "speed master" in t or "スピードマスター" in t or "スピマス" in t:
         return "Speedmaster", OMEGA_GEN_SPEED_BRL
     if "seamaster" in t or "シーマスター" in t:
         return "Seamaster", OMEGA_GEN_SEA_BRL
@@ -177,6 +182,10 @@ def omega_evaluate(title, price_jpy, description="", is_auction=False):
             teto = teto_gen
 
     if not passou:
+        return None
+    # Só as linhas ativas (hoje: Speedmaster). Seamaster/Aqua Terra saem aqui,
+    # mesmo que venham na busca de Speedmaster.
+    if linha not in OMEGA_LINHAS_ATIVAS:
         return None
 
     is_junk = any(x in t for x in OMEGA_JUNK)

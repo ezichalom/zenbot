@@ -367,7 +367,7 @@ def teto_de(marca, ref, linha):
     return None
 
 
-LIMPEZA_VERSAO = "acessorios-v3"
+LIMPEZA_VERSAO = "acessorios-v3+so-speedmaster"
 
 def limpar_lixo_painel():
     """Tira do painel o que o filtro ATUAL considera acessório/peça/livro
@@ -377,7 +377,20 @@ def limpar_lixo_painel():
     cursor.execute("SELECT uid, titulo FROM oportunidades")
     lixo = [uid for uid, tit in cursor.fetchall() if eh_acessorio(tit or "")]
     cursor.executemany("DELETE FROM oportunidades WHERE uid=?", [(u,) for u in lixo])
+    # Omega de linha desligada (hoje só Speedmaster fica)
+    cursor.execute("""DELETE FROM oportunidades WHERE marca='Omega'
+                      AND linha IS NOT NULL AND linha NOT IN ({})""".format(
+                      ",".join("?" * len(om.OMEGA_LINHAS_ATIVAS))), tuple(om.OMEGA_LINHAS_ATIVAS))
+    fora_linha = cursor.rowcount
+    # e para de avisar "leilão encerrando" dessas linhas
+    cursor.execute("SELECT id, title FROM auctions")
+    sai = [i for i, tit in cursor.fetchall()
+           if om.is_omega(normaliza(tit)) and om._linha_por_texto(normaliza(tit))[0] not in om.OMEGA_LINHAS_ATIVAS
+           and not om._linha(om._detect_ref(normaliza(tit))) in om.OMEGA_LINHAS_ATIVAS]
+    cursor.executemany("DELETE FROM auctions WHERE id=?", [(i,) for i in sai])
     conn.commit()
+    log.info("Painel: %s Omega fora das linhas ativas removidos; %s leilões deixam de ser monitorados.",
+             fora_linha, len(sai))
     meta_set("limpeza_painel", LIMPEZA_VERSAO)
     log.info("Painel: %s anúncios antigos removidos pelo filtro atual (%s).", len(lixo), LIMPEZA_VERSAO)
 
