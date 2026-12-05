@@ -90,8 +90,24 @@ async def safe_message(**kwargs):
         log.warning("Falha final ao enviar mensagem: %s", e)
 
 
+def _baixar_foto(url):
+    """Baixa a foto aqui no bot. Alguns CDNs (Yahoo, Mercari...) recusam o
+    servidor do Telegram — aí ele responde "Failed to get http url content"."""
+    import requests
+    r = requests.get(url, timeout=15, headers={
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+        "Referer": "https://zenmarket.jp/"})
+    r.raise_for_status()
+    if len(r.content) < 500:
+        raise ValueError("imagem vazia")
+    return r.content
+
+
 async def safe_photo(**kwargs):
-    """Envia foto tratando flood control; se falhar, o chamador cai pra texto."""
+    """Envia foto tratando flood control; se o Telegram não conseguir buscar a
+    URL, baixa a imagem aqui e manda os bytes. Se ainda falhar, o chamador
+    cai pra texto."""
     for _ in range(3):
         try:
             return await bot.send_photo(**kwargs)
@@ -99,6 +115,14 @@ async def safe_photo(**kwargs):
             await asyncio.sleep(e.retry_after + 1)
         except TimedOut:
             await asyncio.sleep(3)
+        except Exception as e:
+            foto = kwargs.get("photo")
+            if isinstance(foto, str) and ("url content" in str(e).lower()
+                                          or "wrong type of the web page" in str(e).lower()
+                                          or "wrong file identifier" in str(e).lower()):
+                kwargs["photo"] = await asyncio.to_thread(_baixar_foto, foto)
+                continue
+            raise
     return await bot.send_photo(**kwargs)  # deixa estourar pro fallback texto
 
 # ─────────────────────────────────────────────
@@ -309,7 +333,7 @@ def listar_oportunidades():
 # Linha e teto de compra (R$) de cada anúncio — mostrados no painel.
 _LINHAS = [
     ("Omega",   ("aqua terra", "aquaterra", "アクアテラ"),               "Aqua Terra"),
-    ("Omega",   ("speedmaster", "スピードマスター", "スピマス"),           "Speedmaster"),
+    ("Omega",   ("speedmaster", "speed master", "スピードマスター", "スピマス"), "Speedmaster"),
     ("Omega",   ("seamaster", "シーマスター"),                           "Seamaster"),
     ("Cartier", ("panth", "パンテール", "pantera"),                      "Panthère"),
     ("Cartier", ("chronoscaph", "クロノスカフ", "must 21", "マスト21"),   "Chronoscaph 21"),
@@ -341,6 +365,21 @@ def teto_de(marca, ref, linha):
     if marca == "Grand Seiko":
         return gs.GS_REF_MAX_BRL.get((ref or "").lower(), gs.GS_CATCHALL_BRL)
     return None
+
+
+LIMPEZA_VERSAO = "acessorios-v3"
+
+def limpar_lixo_painel():
+    """Tira do painel o que o filtro ATUAL considera acessório/peça/livro
+    (entrou antes da correção). Roda uma vez por versão do filtro."""
+    if meta_get("limpeza_painel") == LIMPEZA_VERSAO:
+        return
+    cursor.execute("SELECT uid, titulo FROM oportunidades")
+    lixo = [uid for uid, tit in cursor.fetchall() if eh_acessorio(tit or "")]
+    cursor.executemany("DELETE FROM oportunidades WHERE uid=?", [(u,) for u in lixo])
+    conn.commit()
+    meta_set("limpeza_painel", LIMPEZA_VERSAO)
+    log.info("Painel: %s anúncios antigos removidos pelo filtro atual (%s).", len(lixo), LIMPEZA_VERSAO)
 
 
 def preencher_campos_painel():
@@ -1202,9 +1241,10 @@ async def start_web_server():
 
 async def main():
     try:
+        limpar_lixo_painel()
         preencher_campos_painel()
     except Exception as e:
-        log.warning("Painel: falha ao completar campos antigos: %s", e)
+        log.warning("Painel: falha ao arrumar oportunidades antigas: %s", e)
     log.info("ZenScrapperBot v2 iniciado — API stream | %s keywords | poll=%ss",
              len(KEYWORDS), POLL_INTERVAL)
     await asyncio.gather(
