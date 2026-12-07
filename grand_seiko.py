@@ -12,6 +12,8 @@ classificação e os dados extras pro alerta.
 
 import re
 
+from acessorios import eh_acessorio, normaliza
+
 JPY_TO_BRL = 0.035
 
 # ── Tetos de COMPRA por referência (R$) — valores indicados pelo Ezi ──
@@ -58,13 +60,14 @@ GS_KEYWORDS = [
 
 # Todas as referências conhecidas (pra detectar no título)
 _ALL_REFS = list(GS_REF_MAX_BRL.keys())
-_REF_RE = re.compile(r"\b(sbg[xvpnr]\d{3})\b", re.I)
+# (?<![a-z0-9])/(?![0-9]) em vez de \b: "SBGX061自動巻" (ref colada no japonês) casa
+_REF_RE = re.compile(r"(?<![a-z0-9])(sbg[xvpnr]\d{3})(?![0-9])", re.I)
 _CAL_RE = re.compile(r"\b(9[fs]\d{2}(?:-\d\w+)?)\b", re.I)
 
 # ── Termos de exclusão (peças, falsos, femininos) ──
 GS_BAD = [
     "レディース","ladies","lady's","女性用","婦人",  # feminino
-    "社外","aftermarket","レプリカ","replica","偽物","fake","コピー",  # falso/réplica
+    "社外品","aftermarket","レプリカ","replica","偽物","fake","コピー",  # falso/réplica
     "部品取り","パーツ","ジャンク品のみ",  # só peças
     "文字盤のみ","ケースのみ","ベルトのみ","針のみ",  # só mostrador/caixa/pulseira/ponteiro
     "空箱","箱のみ",  # só caixa vazia
@@ -145,15 +148,15 @@ def gs_evaluate(title, price_jpy, description="", is_auction=False):
       { ref, calibre, preco_brl, classificacao, sell_range, nao_funciona }
     classificacao ∈ {PRIORIDADE, ANALISAR, JUNK}
     """
-    t = (title or "").lower()
+    t = normaliza(title)
 
     if not is_grand_seiko(t):
         return None
 
-    # Bloqueio INCONDICIONAL de pulseira/elo/fivela/ferramenta/caixa avulsa.
-    # Estes termos nunca aparecem no relógio completo como palavra principal —
-    # "時計バンド", "駒", "ブレス" avulso etc. são sempre acessório.
-    if any(a in t for a in GS_ACESSORIO_HARD):
+    # Acessório avulso → descarta (regra compartilhada em acessorios.py).
+    # A lista antiga GS_ACESSORIO_HARD barrava "SSブレス"/"純正ベルト", que é
+    # como quase todo GS completo é anunciado.
+    if eh_acessorio(t):
         return None
 
     # Exclusões duras: feminino, falso, só-peças.
@@ -164,7 +167,7 @@ def gs_evaluate(title, price_jpy, description="", is_auction=False):
                                         "ケースのみ","ベルトのみ","針のみ",
                                         "空箱","箱のみ","ジャンク品のみ"])
         feminino = any(x in t for x in ["レディース","ladies","lady's","女性用","婦人"])
-        falso    = any(x in t for x in ["社外","aftermarket","レプリカ","replica",
+        falso    = any(x in t for x in ["社外品","aftermarket","レプリカ","replica",
                                         "偽物","fake","コピー"])
         if so_pecas or feminino or falso:
             return None

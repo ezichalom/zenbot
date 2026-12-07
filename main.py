@@ -35,6 +35,7 @@ from zenmarket_stream import search as zen_search, STORE
 import grand_seiko as gs
 import omega as om
 import cartier as ct
+import jaeger as jl
 from acessorios import eh_acessorio, normaliza
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -342,6 +343,8 @@ _LINHAS = [
     ("Bvlgari", ("diagono", "ディアゴノ", "scuba", "スクーバ",
                  "lcv", "sd38", "sd40", "ch35", "ch40"),                 "Diagono"),
     ("Bvlgari", ("bb33", "bb38", "solotempo", "ソロテンポ"),              "Bvlgari Bvlgari"),
+    ("Jaeger-LeCoultre", jl._MEMOVOX,                                    "Memovox"),
+    ("Jaeger-LeCoultre", jl._CLUB,                                       "Club"),
 ]
 
 def linha_de(marca, titulo):
@@ -364,10 +367,12 @@ def teto_de(marca, ref, linha):
         return BRAND_MAX_PRICE_BRL["bvlgari"]
     if marca == "Grand Seiko":
         return gs.GS_REF_MAX_BRL.get((ref or "").lower(), gs.GS_CATCHALL_BRL)
+    if marca == "Jaeger-LeCoultre":
+        return jl.JLC_TETOS_BRL.get(linha, jl.JLC_MAX_COMPRA_BRL)
     return None
 
 
-LIMPEZA_VERSAO = "acessorios-v3+so-speedmaster"
+LIMPEZA_VERSAO = "acessorios-v3+so-speedmaster+cartier-pausado"
 
 def limpar_lixo_painel():
     """Tira do painel o que o filtro ATUAL considera acessório/peça/livro
@@ -387,12 +392,27 @@ def limpar_lixo_painel():
     sai = [i for i, tit in cursor.fetchall()
            if om.is_omega(normaliza(tit)) and om._linha_por_texto(normaliza(tit))[0] not in om.OMEGA_LINHAS_ATIVAS
            and not om._linha(om._detect_ref(normaliza(tit))) in om.OMEGA_LINHAS_ATIVAS]
+    if not CARTIER_ATIVO:
+        cursor.execute("SELECT id, title FROM auctions")
+        sai += [i for i, tit in cursor.fetchall() if ct.is_cartier(normaliza(tit))]
     cursor.executemany("DELETE FROM auctions WHERE id=?", [(i,) for i in sai])
     conn.commit()
     log.info("Painel: %s Omega fora das linhas ativas removidos; %s leilões deixam de ser monitorados.",
              fora_linha, len(sai))
     meta_set("limpeza_painel", LIMPEZA_VERSAO)
     log.info("Painel: %s anúncios antigos removidos pelo filtro atual (%s).", len(lixo), LIMPEZA_VERSAO)
+
+
+def marcar_keywords_existentes():
+    """Keywords que já rodavam antes da semente por keyword não precisam
+    de passada silenciosa. Roda uma vez."""
+    if meta_get("kw_seed_init"):
+        return
+    agora = datetime.now(timezone.utc).isoformat()
+    for k in _KW_ANTIGAS:
+        if meta_get("kw:" + k) is None:
+            meta_set("kw:" + k, agora)
+    meta_set("kw_seed_init", agora)
 
 
 def preencher_campos_painel():
@@ -436,10 +456,21 @@ KEYWORDS = [
     # "omega","オメガ","speedmaster","3513",
 ]
 
-# Keywords do Grand Seiko (categoria própria — ver grand_seiko.py)
-# KEYWORDS += gs.GS_KEYWORDS   # GRAND SEIKO DESATIVADO a pedido do Ezi (descomente para reativar)
-KEYWORDS += om.OMEGA_KEYWORDS
-KEYWORDS += ct.CARTIER_KEYWORDS
+# Categorias com módulo próprio. Liga/desliga aqui.
+# 07/12/2026: Grand Seiko religado, Cartier pausado, Jaeger-LeCoultre novo.
+GS_ATIVO      = True
+OMEGA_ATIVO   = True
+CARTIER_ATIVO = False
+JLC_ATIVO     = True
+
+# Keywords que já rodavam antes da "semente por keyword" existir: não
+# precisam de varredura silenciosa (ver marcar_keywords_existentes).
+_KW_ANTIGAS = list(KEYWORDS) + list(om.OMEGA_KEYWORDS)
+
+if GS_ATIVO:      KEYWORDS += gs.GS_KEYWORDS
+if OMEGA_ATIVO:   KEYWORDS += om.OMEGA_KEYWORDS
+if CARTIER_ATIVO: KEYWORDS += ct.CARTIER_KEYWORDS
+if JLC_ATIVO:     KEYWORDS += jl.JLC_KEYWORDS
 
 BAD_WORDS = [
     # (comparado por token_in: "ring" não casa mais dentro de "string" etc.)
@@ -714,6 +745,42 @@ async def send_cartier_item(product, ct_data):
     await safe_message(chat_id=CHAT_ID, text=caption)
 
 
+async def send_jlc_item(product, jl_data):
+    """Alerta de Jaeger-LeCoultre (Club / Memovox). Vai pro grupo."""
+    price = product["price"]
+    etiqueta = {"PRIORIDADE": "🔥 PRIORIDADE", "ANALISAR": "🔎 ANALISAR",
+                "JUNK": "⚠️ JUNK/DEFEITO"}.get(jl_data["classificacao"], jl_data["classificacao"])
+    tipo = "Leilão" if product.get("bids") is not None else "Preço fixo"
+    auction_info = ""
+    if product.get("bids") is not None:
+        auction_info = f"🔨 Lances: {product['bids']}"
+        if product.get("buyoutPrice"):
+            auction_info += f" | Compra já: ¥{product['buyoutPrice']:,}"
+        auction_info += "\n"
+    if product.get("auctionEndTime"):
+        auction_info += f"🕐 Fim: {product['auctionEndTime']:%d/%m %H:%M} (JST)\n"
+    linha_ref = f"📌 {jl_data['linha']}" + (f" | Ref: {jl_data['ref']}" if jl_data["ref"] else "")
+    teto_txt = f"{jl_data['teto']:,}".replace(",", ".")
+    caption = (
+        f"⌚ JAEGER-LECOULTRE — {etiqueta}\n"
+        f"\n{linha_ref}\n"
+        f"📝 {translate(product['title'])[:70]}\n"
+        f"💰 Compra: {convert(price)} (teto R$ {teto_txt})\n"
+        f"🏷️ {tipo}\n"
+        f"{auction_info}"
+        f"🔗 {build_link(product)}\n"
+        f"\n━━━━━━━━━━\n"
+    )
+    image_url = product.get("image")
+    if image_url:
+        try:
+            await safe_photo(chat_id=CHAT_ID, photo=image_url, caption=caption)
+            return
+        except Exception as e:
+            log.warning("Falha ao enviar foto JLC (%s); só texto.", e)
+    await safe_message(chat_id=CHAT_ID, text=caption)
+
+
 async def send_omega_item(product, om_data):
     """Alerta de Omega com classificação, linha e referência. Vai pro grupo."""
     price = product["price"]
@@ -871,6 +938,9 @@ def fetch_keyword(keyword, page=1):
     elif keyword in ct.CARTIER_KEYWORDS:
         min_p = None
         max_p = int(ct.CARTIER_MAX_COMPRA_BRL / ct.JPY_TO_BRL)  # ~R$16.000 em ¥
+    elif keyword in jl.JLC_KEYWORDS:
+        min_p = None
+        max_p = int(jl.JLC_MAX_COMPRA_BRL / jl.JPY_TO_BRL)      # ~R$6.800 em ¥
     else:
         min_p = 20_000
 
@@ -894,18 +964,20 @@ async def processar_produto(p, k, silencioso=False):
     _is_auction = p.get("bids") is not None
     desc = p["raw"].get("description", "")
     # Grand Seiko, Omega e Cartier têm avaliação própria (categorias separadas).
-    gs_data = gs.gs_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
+    gs_data = gs.gs_evaluate(p["title"], p["price"], desc, is_auction=_is_auction) if GS_ATIVO else None
     is_gs = gs_data is not None
-    om_data = None if is_gs else om.omega_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
+    om_data = None if (is_gs or not OMEGA_ATIVO) else om.omega_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
     is_om = om_data is not None
-    ct_data = None if (is_gs or is_om) else ct.cartier_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
+    ct_data = None if (is_gs or is_om or not CARTIER_ATIVO) else ct.cartier_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
     is_ct = ct_data is not None
+    jl_data = None if (is_gs or is_om or is_ct or not JLC_ATIVO) else jl.jlc_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
+    is_jl = jl_data is not None
 
     uid    = f'{p["storeName"]}:{p["sku"]}'
     source = p["storeName"].lower()
 
-    # Se não é GS/Omega/Cartier, aplica o filtro normal (Bvlgari).
-    if not is_gs and not is_om and not is_ct and not valid(p["title"], desc, p["price"], is_auction=_is_auction):
+    # Se não é GS/Omega/Cartier/JLC, aplica o filtro normal (Bvlgari).
+    if not is_gs and not is_om and not is_ct and not is_jl and not valid(p["title"], desc, p["price"], is_auction=_is_auction):
         if _is_auction:
             remove_auction(uid)   # lance passou do teto: para de avisar
         return False
@@ -958,6 +1030,10 @@ async def processar_produto(p, k, silencioso=False):
         _marca, _ref, _status, _venda = "Cartier", ct_data.get("ref"), ct_data.get("classificacao"), None
         _linha = ct_data.get("linha")
         envio = send_cartier_item(p, ct_data)
+    elif is_jl:
+        _marca, _ref, _status, _venda = "Jaeger-LeCoultre", jl_data.get("ref"), jl_data.get("classificacao"), None
+        _linha = jl_data.get("linha")
+        envio = send_jlc_item(p, jl_data)
     else:
         _marca, _ref, _status, _venda = "Bvlgari", None, "ANALISAR", None
         _linha = linha_de("Bvlgari", p["title"])
@@ -1000,12 +1076,14 @@ async def search_loop():
         profundo = DEEP_PAGES > 1 and (ciclo - 1) % max(DEEP_EVERY, 1) == 0
         semente = profundo and meta_get("deep_seeded") is None
         novos_silenciosos = 0
+        kws_semeadas = []
         paginas = range(1, DEEP_PAGES + 1) if profundo else range(1, 2)
         if profundo:
             log.info("Ciclo %s: varredura profunda (páginas 1-%s)%s.", ciclo, DEEP_PAGES,
                      " — 1ª vez, páginas extras vão só pro painel" if semente else "")
 
         for k in KEYWORDS:
+            kw_ok = False
             for pg in paginas:
                 try:
                     products = await asyncio.to_thread(fetch_keyword, k, pg)
@@ -1041,10 +1119,12 @@ async def search_loop():
                         consecutive_errors = 0
                     break   # pula as próximas páginas desta keyword
 
+                kw_ok = True
                 if not products:
                     break   # acabaram os resultados desta keyword
 
-                silencioso = semente and pg > 1
+                kw_nova = meta_get("kw:" + k) is None
+                silencioso = (semente and pg > 1) or kw_nova
                 for p in products:
                     try:
                         if await processar_produto(p, k, silencioso=silencioso) and silencioso:
@@ -1054,6 +1134,9 @@ async def search_loop():
                                     p.get("storeName"), p.get("sku"), e)
 
                 await asyncio.sleep(5)       # respiro entre requisições
+            if kw_ok and meta_get("kw:" + k) is None:
+                meta_set("kw:" + k, datetime.now(timezone.utc).isoformat())
+                kws_semeadas.append(k)
 
         if semente:
             meta_set("deep_seeded", datetime.now(timezone.utc).isoformat())
@@ -1068,6 +1151,16 @@ async def search_loop():
                         f"aqui um por um). Daqui pra frente, novidades chegam normalmente."))
                 except Exception:
                     pass
+
+        if kws_semeadas and not semente:
+            log.info("Keywords novas semeadas (só painel): %s — %s anúncios.", kws_semeadas, novos_silenciosos)
+            try:
+                await safe_message(chat_id=CHAT_ID, text=(
+                    f"🆕 Buscas novas ligadas ({len(kws_semeadas)}). Coloquei {novos_silenciosos} "
+                    f"anúncios que já estavam à venda direto no painel, sem alertar aqui um por um. "
+                    f"Daqui pra frente, só novidades chegam no Telegram."))
+            except Exception:
+                pass
 
         # Heartbeat periódico: sinal de vida + resumo.
         agora = _time.time()
@@ -1254,6 +1347,7 @@ async def start_web_server():
 
 async def main():
     try:
+        marcar_keywords_existentes()
         limpar_lixo_painel()
         preencher_campos_painel()
     except Exception as e:
