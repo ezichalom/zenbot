@@ -343,15 +343,15 @@ _LINHAS = [
     ("Bvlgari", ("diagono", "ディアゴノ", "scuba", "スクーバ",
                  "lcv", "sd38", "sd40", "ch35", "ch40"),                 "Diagono"),
     ("Bvlgari", ("bb33", "bb38", "solotempo", "ソロテンポ"),              "Bvlgari Bvlgari"),
-    ("Jaeger-LeCoultre", jl._MEMOVOX,                                    "Memovox"),
-    ("Jaeger-LeCoultre", jl._CLUB,                                       "Club"),
-]
+] + [("Jaeger-LeCoultre", termos, nome) for termos, nome in jl._LINHAS]
 
 def linha_de(marca, titulo):
     t = normaliza(titulo)
     for m, termos, nome in _LINHAS:
         if m == marca and any(x in t for x in termos):
             return nome
+    if marca == "Jaeger-LeCoultre":
+        return "Outros"
     return "Grand Seiko" if marca == "Grand Seiko" else None
 
 def teto_de(marca, ref, linha):

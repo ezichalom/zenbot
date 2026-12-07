@@ -1,8 +1,8 @@
 """
 jaeger.py — Categoria Jaeger-LeCoultre (arbitragem Japão → Brasil)
 ===================================================================
-Linhas monitoradas (pedido do Ezi, 07/12/2026): Club e Memovox.
-Teto de compra: R$ 6.800 para as duas.
+07/12/2026: começou com Club e Memovox (R$ 6.800); no mesmo dia o Ezi
+ampliou pra QUALQUER modelo masculino até R$ 8.000.
 
 Integra com o main.py igual ao omega.py/cartier.py: as JLC_KEYWORDS entram
 na busca e cada produto passa por jlc_evaluate(), que devolve None
@@ -15,24 +15,32 @@ from acessorios import eh_acessorio, normaliza
 
 JPY_TO_BRL = 0.035
 
-# ── Tetos de COMPRA por linha (R$) ──
-JLC_TETOS_BRL = {
-    "Memovox": 6800,
-    "Club":    6800,
-}
-JLC_MAX_COMPRA_BRL = max(JLC_TETOS_BRL.values())
+# ── Teto de COMPRA (R$) — vale pra qualquer modelo ──
+JLC_MAX_COMPRA_BRL = 8000
+# Teto específico por linha (vazio = todas usam o teto geral acima)
+JLC_TETOS_BRL = {}
 
 # ── Keywords de busca ──
 JLC_KEYWORDS = [
-    "jaeger lecoultre memovox", "ジャガールクルト メモボックス",
-    "lecoultre memovox",
-    "jaeger lecoultre club", "ジャガールクルト クラブ",
+    # amplas (qualquer modelo até o teto — o filtro de preço vai na API)
+    "jaeger lecoultre", "ジャガールクルト", "ジャガー・ルクルト", "lecoultre",
+    # específicas, pra não perder Memovox/Club fora das 50 primeiras
+    "ジャガールクルト メモボックス", "ジャガールクルト クラブ",
 ]
 
 _MARCA = ("jaeger", "lecoultre", "le coultre", "ジャガールクルト", "ジャガー・ルクルト",
           "ジャガー ルクルト", "ジャガールクルト", "ルクルト")
 _MEMOVOX = ("memovox", "メモボックス", "メモヴォックス", "メモボ")
 _CLUB = ("club", "クラブ")
+_LINHAS = [
+    (_MEMOVOX, "Memovox"),
+    (_CLUB, "Club"),
+    (("reverso", "レベルソ"), "Reverso"),
+    (("master", "マスター"), "Master"),
+    (("polaris", "ポラリス"), "Polaris"),
+    (("geophysic", "ジオフィジック"), "Geophysic"),
+    (("rendez", "ランデヴー"), "Rendez-Vous"),
+]
 
 # ── Exclusões ──
 JLC_FEMININO = ["レディース", "ladies", "lady's", "lady ", "女性用", "婦人"]
@@ -40,7 +48,8 @@ JLC_FALSO = ["社外品", "aftermarket", "レプリカ", "replica", "偽物", "f
 JLC_PECAS = ["部品取り", "パーツ", "文字盤のみ", "ケースのみ", "針のみ", "ムーブメントのみ"]
 # Memovox também é nome de despertador de mesa/viagem — não é relógio de pulso
 JLC_NAO_PULSO = ["置時計", "置き時計", "目覚まし", "トラベルクロック", "travel alarm",
-                 "travel clock", "desk clock", "クロック"]
+                 "travel clock", "desk clock", "クロック", "アトモス", "atmos",
+                 "懐中時計", "pocket watch", "ペン", "万年筆", "カフス", "ネクタイ"]
 JLC_JUNK = ["不動", "動作不良", "要修理", "為修理", "ジャンク", "junk", "故障", "不具合",
             "破損", "難あり", "欠品"]
 
@@ -57,11 +66,10 @@ def is_jlc(t):
 
 
 def _linha(t):
-    if any(x in t for x in _MEMOVOX):
-        return "Memovox"
-    if any(x in t for x in _CLUB):
-        return "Club"
-    return None
+    for termos, nome in _LINHAS:
+        if any(x in t for x in termos):
+            return nome
+    return "Outros"
 
 
 def jlc_evaluate(title, price_jpy, description="", is_auction=False):
@@ -71,15 +79,13 @@ def jlc_evaluate(title, price_jpy, description="", is_auction=False):
     if not is_jlc(t):
         return None
     linha = _linha(t)
-    if not linha:
-        return None
     if eh_acessorio(t):
         return None
     if any(x in t for x in JLC_NAO_PULSO + JLC_FEMININO + JLC_FALSO + JLC_PECAS):
         return None
 
     brl = _brl(price_jpy)
-    teto = JLC_TETOS_BRL[linha]
+    teto = JLC_TETOS_BRL.get(linha, JLC_MAX_COMPRA_BRL)
     if brl <= 0 or brl > teto:
         return None
     # Piso R$2.000 só para PREÇO FIXO (leilão livre p/ pegar 1円 legítimos)
