@@ -683,7 +683,7 @@ async def send_new_item(product, keyword):
             auction_info += f" | Compra imediata: ¥{product['buyoutPrice']:,}"
         auction_info += "\n"
     if product.get("auctionEndTime"):
-        auction_info += f"🕐 Fim: {product['auctionEndTime']:%d/%m %H:%M} (JST)\n"
+        auction_info += f"🕐 Fim: {fim_leilao_txt(product['auctionEndTime'])}\n"
 
     link = build_link(product)
     caption = (
@@ -723,7 +723,7 @@ async def send_cartier_item(product, ct_data):
             auction_info += f" | Compra já: ¥{product['buyoutPrice']:,}"
         auction_info += "\n"
     if product.get("auctionEndTime"):
-        auction_info += f"🕐 Fim: {product['auctionEndTime']:%d/%m %H:%M} (JST)\n"
+        auction_info += f"🕐 Fim: {fim_leilao_txt(product['auctionEndTime'])}\n"
     linha = f"📌 {ct_data['linha']}" + (f" | Ref: {ct_data['ref']}" if ct_data["ref"] else "")
     caption = (
         f"⌚ CARTIER — {etiqueta}\n"
@@ -758,7 +758,7 @@ async def send_jlc_item(product, jl_data):
             auction_info += f" | Compra já: ¥{product['buyoutPrice']:,}"
         auction_info += "\n"
     if product.get("auctionEndTime"):
-        auction_info += f"🕐 Fim: {product['auctionEndTime']:%d/%m %H:%M} (JST)\n"
+        auction_info += f"🕐 Fim: {fim_leilao_txt(product['auctionEndTime'])}\n"
     linha_ref = f"📌 {jl_data['linha']}" + (f" | Ref: {jl_data['ref']}" if jl_data["ref"] else "")
     teto_txt = f"{jl_data['teto']:,}".replace(",", ".")
     caption = (
@@ -798,7 +798,7 @@ async def send_omega_item(product, om_data):
             auction_info += f" | Compra já: ¥{product['buyoutPrice']:,}"
         auction_info += "\n"
     if product.get("auctionEndTime"):
-        auction_info += f"🕐 Fim: {product['auctionEndTime']:%d/%m %H:%M} (JST)\n"
+        auction_info += f"🕐 Fim: {fim_leilao_txt(product['auctionEndTime'])}\n"
 
     linha_ref = f"📌 {om_data['linha'] or 'Omega'}"
     if om_data["ref"]:
@@ -850,7 +850,7 @@ async def send_gs_item(product, gs_data):
             auction_info += f" | Compra já: ¥{product['buyoutPrice']:,}"
         auction_info += "\n"
     if product.get("auctionEndTime"):
-        auction_info += f"🕐 Fim: {product['auctionEndTime']:%d/%m %H:%M} (JST)\n"
+        auction_info += f"🕐 Fim: {fim_leilao_txt(product['auctionEndTime'])}\n"
 
     ref_line = f"📌 Ref: {gs_data['ref']}" if gs_data["ref"] else "📌 Ref: (não no título)"
     if gs_data["calibre"]:
@@ -887,8 +887,26 @@ async def send_gs_item(product, gs_data):
     await safe_message(chat_id=CHAT_ID, text=caption)
 
 
+from zoneinfo import ZoneInfo
+_TZ_BR = ZoneInfo("America/Sao_Paulo")
+_TZ_JP = ZoneInfo("Asia/Tokyo")
+
+def fim_leilao_txt(dt):
+    """'07/12 15:29 em Brasília (08/12 03:29 no Japão)'. A API manda +09:00."""
+    if dt is None:
+        return "—"
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=_TZ_JP)
+    br, jp = dt.astimezone(_TZ_BR), dt.astimezone(_TZ_JP)
+    return f"{br:%d/%m %H:%M} em Brasília ({jp:%d/%m %H:%M} no Japão)"
+
+
 async def send_auction_ending(item_row, hours_left):
     id_, title, price, end_time, link, *_ = item_row
+    try:
+        end_time = fim_leilao_txt(datetime.fromisoformat(end_time))
+    except (TypeError, ValueError):
+        pass
     emoji = "🚨" if hours_left <= 1 else "⏰"
     msg = (
         f"{emoji} LEILÃO ENCERRANDO EM {hours_left}H\n"

@@ -395,6 +395,9 @@ function vsMediana(d){
   return m && m.n >= 5 ? (d.preco_jpy - m.med)/m.med : null;
 }
 function fimLeilao(d){ if (d.tipo!=="Leilão" || !d.fim) return null; const t = new Date(d.fim).getTime(); return isNaN(t)?null:t; }
+// horário de fim do leilão no fuso de Brasília (a API manda em +09:00)
+const fmtBR = new Intl.DateTimeFormat("pt-BR", {timeZone:"America/Sao_Paulo", day:"2-digit", month:"2-digit", hour:"2-digit", minute:"2-digit"});
+function horaBR(ms){ const [d, h] = fmtBR.format(new Date(ms)).split(", "); return `${d} às ${h}`; }
 function relogio(ms){
   const s = Math.max(0, ms - Date.now())/1000;
   if (s <= 0) return "encerrado";
@@ -598,10 +601,11 @@ function cartao(d){
   if (d.status==="JUNK") chips.push(`<span class="chip crit">⚠ Com defeito</span>`);
   if (vm!=null && vm <= -0.05) chips.push(`<span class="chip good">${pct(-vm)} abaixo da mediana</span>`);
   else if (vm!=null && vm >= 0.1) chips.push(`<span class="chip">${pct(vm)} acima da mediana</span>`);
+  if (fim && fim > Date.now()) chips.push(`<span class="chip" title="Horário de Brasília">⏱ termina ${horaBR(fim)}</span>`);
   if (d.venda) chips.push(`<span class="chip">Venda ${esc(d.venda)}</span>`);
   const preco = d.tipo==="Leilão" && d.lance_brl ? precoBRL(d) : precoBRL(d);
   const lance = d.tipo==="Leilão" ? (d.lance_jpy ? "lance atual" : "lance") : "";
-  const relo = fim ? `<span class="clock ${fim-Date.now()<3*3600e3?"soon":""}">${fim>Date.now()?"fecha em "+relogio(fim):"encerrado"}</span>` : "";
+  const relo = fim ? `<span class="clock ${fim-Date.now()<3*3600e3?"soon":""}" title="Termina ${horaBR(fim)} (Brasília)">${fim>Date.now()?"fecha em "+relogio(fim):"encerrado"}</span>` : "";
   const foto = d.foto ? `<img src="${esc(d.foto)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : "";
   return `<article class="card ${on?"saved":""}">
     <button class="ph" data-uid="${esc(d.uid)}" aria-label="Ver foto maior">${foto}<span class="store">${esc(d.loja)}</span>${relo}</button>
@@ -716,7 +720,7 @@ function abrirLB(d){
     ["No Brasil (estimado)", brl(custoBR(d))],
     ["Teto de compra", d.teto_brl ? `${brl(d.teto_brl)}${f!=null ? (f>=0 ? ` · folga ${pct(f)}` : " · acima do teto") : ""}` : "—"],
     ["Mediana do modelo", m && m.n>=5 ? `${brl(m.med*cambio())} (${m.n} anúncios)${vm!=null?` · ${vm<=0?pct(-vm)+" abaixo":pct(vm)+" acima"}`:""}` : "poucos anúncios para comparar"],
-    ...(fim ? [["Leilão", fim>Date.now() ? "fecha em " + relogio(fim) : "encerrado"]] : []),
+    ...(fim ? [["Leilão", fim>Date.now() ? `fecha em ${relogio(fim)} · ${horaBR(fim)} (Brasília)` : `encerrado em ${horaBR(fim)}`]] : []),
     ["Loja", d.loja], ["Visto em", new Date(d.ts).toLocaleString("pt-BR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})],
   ];
   const on = salvos.has(d.uid);
