@@ -36,7 +36,7 @@ import grand_seiko as gs
 import omega as om
 import cartier as ct
 import jaeger as jl
-from acessorios import eh_acessorio, normaliza
+from acessorios import eh_acessorio, normaliza, classificar
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("zenbot")
@@ -53,6 +53,10 @@ CHAT_ID = os.getenv("CHAT_ID")                      # grupo — Grand Seiko
 # AL38/AC38 (Aluminium clássico) vão pra este chat (privado). Todo o resto
 # (outros Bvlgari + Grand Seiko) vai pro CHAT_ID (grupo).
 CHAT_ID_PRIVADO = os.getenv("CHAT_ID_BVLGARI") or os.getenv("CHAT_ID_PRIVADO") or CHAT_ID
+# Peças e originais (caixa, papéis, elos, peças de movimento): vão pra aba
+# "Peças e acessórios" do painel. Se esta variável existir no Railway, também
+# vão pra esse grupo do Telegram; sem ela, só painel.
+CHAT_ID_PECAS = os.getenv("CHAT_ID_PECAS")
 
 def _destino_bvlgari(title):
     """AL38 ou AC38 no título → privado. Qualquer outro Bvlgari → grupo."""
@@ -183,7 +187,7 @@ cursor.execute("""
 """)
 cursor.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
 # Colunas novas do painel (linha do relógio, teto de compra, fim do leilão).
-for _col, _tipo in (("linha", "TEXT"), ("teto_brl", "INTEGER"), ("fim", "TEXT")):
+for _col, _tipo in (("linha", "TEXT"), ("teto_brl", "INTEGER"), ("fim", "TEXT"), ("categoria", "TEXT")):
     try:
         cursor.execute(f"ALTER TABLE oportunidades ADD COLUMN {_col} {_tipo}")
     except sqlite3.OperationalError:
@@ -290,7 +294,7 @@ OPS_LIMIT = int(os.getenv("OPS_LIMIT", "2000"))
 
 def salvar_oportunidade(uid, marca, ref, titulo, preco_brl, preco_jpy,
                         tipo, status, venda, foto, url,
-                        linha=None, teto_brl=None, fim=None):
+                        linha=None, teto_brl=None, fim=None, categoria="relogio"):
     """Grava a oportunidade e mantém o buffer no limite (apaga as mais antigas)."""
     if linha is None:
         linha = linha_de(marca, titulo)
@@ -299,10 +303,10 @@ def salvar_oportunidade(uid, marca, ref, titulo, preco_brl, preco_jpy,
     cursor.execute("""
         INSERT OR REPLACE INTO oportunidades
         (uid, marca, ref, titulo, preco_brl, preco_jpy, tipo, status, venda, foto, url, ts,
-         linha, teto_brl, fim)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+         linha, teto_brl, fim, categoria)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     """, (uid, marca, ref, titulo, preco_brl, preco_jpy, tipo, status, venda, foto, url,
-          datetime.now(timezone.utc).isoformat(), linha, teto_brl, fim))
+          datetime.now(timezone.utc).isoformat(), linha, teto_brl, fim, categoria))
     # Buffer circular: mantém só as OPS_LIMIT mais recentes.
     cursor.execute("""
         DELETE FROM oportunidades WHERE uid NOT IN (
@@ -316,12 +320,12 @@ def listar_oportunidades():
     cursor.execute("""
         SELECT o.uid, o.marca, o.ref, o.titulo, o.preco_brl, o.preco_jpy, o.tipo, o.status,
                o.venda, o.foto, o.url, o.ts, o.linha, o.teto_brl,
-               COALESCE(o.fim, a.end_time), a.price
+               COALESCE(o.fim, a.end_time), a.price, COALESCE(o.categoria, 'relogio')
         FROM oportunidades o LEFT JOIN auctions a ON a.id = o.uid
         ORDER BY o.ts DESC
     """)
     cols = ["uid","marca","ref","titulo","preco_brl","preco_jpy","tipo","status","venda",
-            "foto","url","ts","linha","teto_brl","fim","lance_jpy"]
+            "foto","url","ts","linha","teto_brl","fim","lance_jpy","categoria"]
     out = []
     for row in cursor.fetchall():
         d = dict(zip(cols, row))
@@ -372,7 +376,7 @@ def teto_de(marca, ref, linha):
     return None
 
 
-LIMPEZA_VERSAO = "acessorios-v3+so-speedmaster+cartier-pausado"
+LIMPEZA_VERSAO = "classificacao-v1"
 
 def limpar_lixo_painel():
     """Tira do painel o que o filtro ATUAL considera acessório/peça/livro
@@ -380,8 +384,15 @@ def limpar_lixo_painel():
     if meta_get("limpeza_painel") == LIMPEZA_VERSAO:
         return
     cursor.execute("SELECT uid, titulo FROM oportunidades")
-    lixo = [uid for uid, tit in cursor.fetchall() if eh_acessorio(tit or "")]
+    lixo, pecas = [], []
+    for uid, tit in cursor.fetchall():
+        cat, _ = classificar(tit or "")
+        (lixo if cat == "lixo" else pecas if cat == "peca" else []).append(uid)
     cursor.executemany("DELETE FROM oportunidades WHERE uid=?", [(u,) for u in lixo])
+    cursor.executemany("UPDATE oportunidades SET categoria='peca', status='PECA' WHERE uid=?",
+                       [(u,) for u in pecas])
+    cursor.executemany("DELETE FROM auctions WHERE id=?", [(u,) for u in lixo + pecas])
+    log.info("Painel: %s viraram 'peças e acessórios'.", len(pecas))
     # Omega de linha desligada (hoje só Speedmaster fica)
     cursor.execute("""DELETE FROM oportunidades WHERE marca='Omega'
                       AND linha IS NOT NULL AND linha NOT IN ({})""".format(
@@ -972,6 +983,78 @@ def fetch_keyword(keyword, page=1):
     )
 
 
+def marca_peca(titulo):
+    """(marca, linha) de uma peça/original das marcas ativas, ou (None, None)."""
+    t = normaliza(titulo)
+    if JLC_ATIVO and jl.is_jlc(t):
+        return "Jaeger-LeCoultre", jl._linha(t)
+    if GS_ATIVO and gs.is_grand_seiko(t):
+        return "Grand Seiko", "Grand Seiko"
+    if OMEGA_ATIVO and om.is_omega(t):
+        if any(x in t for x in ("speedmaster", "speed master", "スピードマスター", "スピマス")):
+            return "Omega", "Speedmaster"
+        return None, None          # peça de Seamaster/Aqua Terra: linha desligada
+    if CARTIER_ATIVO and ct.is_cartier(t):
+        return "Cartier", linha_de("Cartier", titulo)
+    if "bvlgari" in t or "ブルガリ" in t:
+        return "Bvlgari", linha_de("Bvlgari", titulo)
+    return None, None
+
+
+async def send_peca_item(product, marca, linha):
+    """Peça/original → grupo de peças (só se CHAT_ID_PECAS existir)."""
+    tipo = "Leilão" if product.get("bids") is not None else "Preço fixo"
+    fim = f"🕐 Fim: {fim_leilao_txt(product['auctionEndTime'])}\n" if product.get("auctionEndTime") else ""
+    caption = (
+        f"🔧 PEÇA / ORIGINAL — {marca}{' ' + linha if linha and linha != marca else ''}\n"
+        f"\n📝 {translate(product['title'])[:90]}\n"
+        f"💰 {convert(product['price'])}\n"
+        f"🏷️ {tipo}\n{fim}"
+        f"🔗 {build_link(product)}\n"
+    )
+    if product.get("image"):
+        try:
+            await safe_photo(chat_id=CHAT_ID_PECAS, photo=product["image"], caption=caption)
+            return
+        except Exception as e:
+            log.warning("Falha ao enviar foto da peça (%s); só texto.", e)
+    await safe_message(chat_id=CHAT_ID_PECAS, text=caption)
+
+
+async def processar_peca(p, k, uid, source, silencioso=False):
+    """Peça/original: painel (aba própria) + grupo de peças, se configurado."""
+    marca, linha = marca_peca(p["title"])
+    if not marca:
+        return False
+    teto = teto_de(marca, None, linha)
+    preco_brl = int(p["price"] * JPY_TO_BRL)
+    if teto and preco_brl > teto:
+        return False
+    if seen(uid):
+        return False
+    fp = content_fingerprint(p["title"], p["price"])
+    if source != "yahooauction" and seen_content_fp(fp):
+        save(uid)
+        return False
+    save(uid)
+    save_content_fp(fp)
+    try:
+        salvar_oportunidade(
+            uid=uid, marca=marca, ref=None, titulo=translate(p["title"])[:120],
+            preco_brl=preco_brl, preco_jpy=p["price"],
+            tipo="Leilão" if p.get("bids") is not None else "Preço fixo",
+            status="PECA", venda=None, foto=p.get("image"), url=build_link(p),
+            linha=linha, teto_brl=teto, categoria="peca",
+            fim=p["auctionEndTime"].isoformat() if p.get("auctionEndTime") else None,
+        )
+    except Exception as e:
+        log.warning("Falha ao salvar peça: %s", e)
+    if CHAT_ID_PECAS and not silencioso:
+        await send_peca_item(p, marca, linha)
+        await asyncio.sleep(3)
+    return True
+
+
 async def processar_produto(p, k, silencioso=False):
     """Avalia um anúncio e alerta se for novo. Devolve True se era novo.
 
@@ -993,6 +1076,19 @@ async def processar_produto(p, k, silencioso=False):
 
     uid    = f'{p["storeName"]}:{p["sku"]}'
     source = p["storeName"].lower()
+
+    # Não é relógio das marcas com módulo: pode ser PEÇA/original (vai pra
+    # aba própria) ou LIXO (descarta). Relógio Bvlgari segue pro valid().
+    if not (is_gs or is_om or is_ct or is_jl):
+        _cat, _ = classificar(p["title"])
+        if _cat == "peca":
+            if _is_auction:
+                remove_auction(uid)
+            return await processar_peca(p, k, uid, source, silencioso)
+        if _cat == "lixo":
+            if _is_auction:
+                remove_auction(uid)
+            return False
 
     # Se não é GS/Omega/Cartier/JLC, aplica o filtro normal (Bvlgari).
     if not is_gs and not is_om and not is_ct and not is_jl and not valid(p["title"], desc, p["price"], is_auction=_is_auction):

@@ -36,6 +36,7 @@
     --focus:#338ced;
   }
   *{box-sizing:border-box;margin:0;padding:0}
+  [hidden]{display:none!important}
   html{-webkit-font-smoothing:antialiased;text-size-adjust:100%}
   body{background:var(--page);color:var(--ink);font-family:var(--ff);font-size:15px;line-height:1.45;
     padding-bottom:env(safe-area-inset-bottom)}
@@ -123,7 +124,7 @@
   .seg .c{font-family:var(--ff-num);font-size:12.5px;opacity:.7}
   .search{flex:1 1 160px;min-width:140px;max-width:200px;border:1px solid var(--hair);background:var(--surface);
     border-radius:9px;padding:7px 11px;font-size:14px}
-  .sel{border:1px solid var(--hair);background:var(--surface);border-radius:9px;padding:7px 9px;font-size:14px;cursor:pointer}
+  .sel{border:1px solid var(--hair);background:var(--surface);border-radius:9px;padding:7px 9px;font-size:14px;cursor:pointer;max-width:150px}
   .bar .right{margin-left:auto;display:flex;gap:6px}
 
   /* ── feed ── */
@@ -295,12 +296,12 @@
     <div class="seg" id="seg" role="tablist"></div>
     <input class="search" id="q" type="search" placeholder="Referência, modelo ou loja" aria-label="Buscar">
     <select class="sel" id="fTipo" aria-label="Tipo de anúncio">
-      <option value="all">Todos os tipos</option>
+      <option value="all">Tipo</option>
       <option value="Leilão">Só leilão</option>
       <option value="Preço fixo">Só preço fixo</option>
     </select>
     <select class="sel" id="fStatus" aria-label="Classificação">
-      <option value="all">Toda classificação</option>
+      <option value="all">Classificação</option>
       <option value="PRIORIDADE">Prioridade</option>
       <option value="ANALISAR">Analisar</option>
       <option value="JUNK">Com defeito</option>
@@ -317,7 +318,8 @@
 
 <main class="wrap">
   <div class="feedhead"><h2 id="feedTitle">Todos os anúncios</h2><span class="sub" id="feedCount"></span>
-    <span style="margin-left:auto"><button class="iconbtn" id="btnView" title="Alternar grade/lista" aria-label="Alternar grade/lista">
+    <span style="margin-left:auto;display:flex;align-items:center;gap:10px">
+      <button class="linkbtn" id="btnEncerrados" aria-pressed="false">Mostrar leilões encerrados</button><button class="iconbtn" id="btnView" title="Alternar grade/lista" aria-label="Alternar grade/lista">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>
       </button></span></div>
   <div class="grid" id="feed"></div>
@@ -354,7 +356,8 @@ const API = (location.protocol.startsWith("http") ? "" : "https://worker-product
 const MARCAS = ["Omega","Cartier","Bvlgari","Grand Seiko","Jaeger-LeCoultre"];          // ordem fixa = ordem das cores
 const COR = {"Omega":"--b-omega","Cartier":"--b-cartier","Bvlgari":"--b-bvlgari","Grand Seiko":"--b-gs","Jaeger-LeCoultre":"--b-jlc"};
 const cor = m => `var(${COR[m]||"--ink-3"})`;
-let D = [], CAMBIO_DIA = null, CAMBIO_BOT = 0.035, MED = {};
+let TODOS = [], D = [], PECAS = [], CAMBIO_DIA = null, CAMBIO_BOT = 0.035, MED = {};
+const ehPeca = d => d.categoria === "peca";
 
 const LS = {
   get(k, d){ try{ const v = localStorage.getItem(k); return v==null ? d : JSON.parse(v);}catch(e){ return d; } },
@@ -367,7 +370,7 @@ let CUSTO = Object.assign({}, CUSTO_PADRAO, LS.get("radar_custos_v1", {}));
 const cambio = () => CUSTO.cambio || CAMBIO_DIA || CAMBIO_BOT;
 
 let salvos = new Set(LS.get("radar_salvos_v1", []).filter(Boolean));
-let estado = Object.assign({marca:"all", q:"", tipo:"all", status:"all", sort:"recent", view:"grid", graficos:true},
+let estado = Object.assign({marca:"all", q:"", tipo:"all", status:"all", sort:"recent", view:"grid", graficos:true, encerrados:false},
                            LS.get("radar_estado_v1", {}));
 let limite = 60;
 
@@ -424,7 +427,8 @@ async function carregar(){
       fetch(API + "/dados.json", {cache:"no-store"}).then(r=>r.json()),
       fetch(API + "/config.json", {cache:"no-store"}).then(r=>r.ok?r.json():{}).catch(()=>({})),
     ]);
-    D = dados; if (conf.jpy_brl_bot) CAMBIO_BOT = conf.jpy_brl_bot;
+    TODOS = dados; D = dados.filter(d => !ehPeca(d)); PECAS = dados.filter(ehPeca);
+    if (conf.jpy_brl_bot) CAMBIO_BOT = conf.jpy_brl_bot;
   }catch(e){
     document.getElementById("feed").innerHTML =
       '<div class="empty">Não consegui carregar os anúncios. O bot pode estar fora do ar: abra /health para conferir.</div>';
@@ -597,6 +601,7 @@ function medidor(f){
 function cartao(d){
   const f = folga(d), vm = vsMediana(d), fim = fimLeilao(d), on = salvos.has(d.uid);
   const chips = [];
+  if (ehPeca(d)) chips.push(`<span class="chip">🔧 Peça / original</span>`);
   if (d.status==="PRIORIDADE") chips.push(`<span class="chip good">▲ Prioridade</span>`);
   if (d.status==="JUNK") chips.push(`<span class="chip crit">⚠ Com defeito</span>`);
   if (vm!=null && vm <= -0.05) chips.push(`<span class="chip good">${pct(-vm)} abaixo da mediana</span>`);
@@ -617,7 +622,7 @@ function cartao(d){
           <div class="price">${brl(preco)}<small>${lance}</small></div>
           <div class="landed">No Brasil ≈ <b>${brl(custoBR(d))}</b></div>
         </div>
-        <div class="gauge" title="${f==null?"Sem teto definido":f<0?"Acima do teto":"Folga até o teto de "+brl(d.teto_brl)}">${medidor(f)}<span class="gl">até o teto</span></div>
+        ${ehPeca(d) ? "" : `<div class="gauge" title="${f==null?"Sem teto definido":f<0?"Acima do teto":"Folga até o teto de "+brl(d.teto_brl)}">${medidor(f)}<span class="gl">até o teto</span></div>`}
       </div>
       <div class="chips">${chips.join("")}</div>
     </div>
@@ -633,7 +638,7 @@ function ligarCartoes(root){
     const id = b.dataset.salvar; salvos.has(id) ? salvos.delete(id) : salvos.add(id);
     LS.set("radar_salvos_v1", [...salvos]); renderSeg(); renderFeed(false); renderRail();
   });
-  root.querySelectorAll(".ph[data-uid]").forEach(b => b.onclick = () => abrirLB(D.find(d=>d.uid===b.dataset.uid)));
+  root.querySelectorAll(".ph[data-uid]").forEach(b => b.onclick = () => abrirLB(TODOS.find(d=>d.uid===b.dataset.uid)));
 }
 
 // ───────────────────────── destaques ─────────────────────────
@@ -646,20 +651,24 @@ function renderRail(){
 
 // ───────────────────────── filtros + feed ─────────────────────────
 function renderSeg(){
-  const opts = [["all","Todas"], ...MARCAS.filter(m=>D.some(d=>d.marca===m)).map(m=>[m,m]), ["__salvos__","Salvos"]];
+  const opts = [["all","Todas"], ...MARCAS.filter(m=>D.some(d=>d.marca===m)).map(m=>[m,m]),
+                ["__pecas__","Peças"], ["__salvos__","Salvos"]];
   const el = document.getElementById("seg");
   el.innerHTML = opts.map(([v,l]) => {
-    const n = v==="all"?D.length : v==="__salvos__"? [...salvos].filter(id=>D.some(d=>d.uid===id)).length : D.filter(d=>d.marca===v).length;
-    const sw = MARCAS.includes(v) ? `<i class="sw" style="background:${cor(v)}"></i>` : v==="__salvos__" ? "★" : "";
+    const n = v==="all"?D.length : v==="__pecas__"?PECAS.length : v==="__salvos__"? [...salvos].filter(id=>TODOS.some(d=>d.uid===id)).length : D.filter(d=>d.marca===v).length;
+    const sw = MARCAS.includes(v) ? `<i class="sw" style="background:${cor(v)}"></i>` : v==="__salvos__" ? "★" : v==="__pecas__" ? "🔧" : "";
     return `<button role="tab" aria-selected="${estado.marca===v}" class="${estado.marca===v?"on":""}" data-v="${v}">${sw}${l} <span class="c">${n}</span></button>`;
   }).join("");
   el.querySelectorAll("button").forEach(b => b.onclick = () => setEstado({marca:b.dataset.v}));
 }
 function filtrar(){
   const q = estado.q.trim().toLowerCase();
-  let arr = D.filter(d => {
+  const base = estado.marca==="__pecas__" ? PECAS : estado.marca==="__salvos__" ? TODOS : D;
+  const agora = Date.now();
+  let arr = base.filter(d => {
     if (estado.marca==="__salvos__"){ if (!salvos.has(d.uid)) return false; }
-    else if (estado.marca!=="all" && d.marca!==estado.marca) return false;
+    else if (!["all","__pecas__"].includes(estado.marca) && d.marca!==estado.marca) return false;
+    if (!estado.encerrados){ const f = fimLeilao(d); if (f && f < agora - 3600e3) return false; }
     if (estado.tipo!=="all" && d.tipo!==estado.tipo) return false;
     if (estado.status!=="all" && d.status!==estado.status) return false;
     if (q && !`${d.titulo} ${d.ref||""} ${d.linha||""} ${d.marca} ${d.loja}`.toLowerCase().includes(q)) return false;
@@ -677,11 +686,16 @@ function renderFeed(resetLimite=true){
   if (resetLimite) limite = 60;
   const arr = filtrar(), el = document.getElementById("feed");
   el.className = "grid" + (estado.view==="list" ? " list" : "");
-  const titulos = {all:"Todos os anúncios", __salvos__:"Salvos"};
+  const titulos = {all:"Todos os relógios", __salvos__:"Salvos", __pecas__:"Peças e acessórios"};
   document.getElementById("feedTitle").textContent = titulos[estado.marca] || estado.marca;
   document.getElementById("feedCount").textContent = `${arr.length} ${arr.length===1?"anúncio":"anúncios"}`;
+  const be = document.getElementById("btnEncerrados");
+  be.textContent = estado.encerrados ? "Esconder leilões encerrados" : "Mostrar leilões encerrados";
+  be.setAttribute("aria-pressed", estado.encerrados);
   el.innerHTML = arr.length ? arr.slice(0, limite).map(cartao).join("")
-    : `<div class="empty">${estado.marca==="__salvos__" ? "Nenhum anúncio salvo. Toque em ☆ Salvar num anúncio para guardá-lo aqui." : "Nenhum anúncio com esses filtros. Tente outra marca ou limpe a busca."}</div>`;
+    : `<div class="empty">${estado.marca==="__salvos__" ? "Nenhum anúncio salvo. Toque em ☆ Salvar num anúncio para guardá-lo aqui."
+        : estado.marca==="__pecas__" ? "Nenhuma peça ou original por enquanto. Aqui entram peças de movimento, caixas, papéis e pulseiras originais das marcas que o bot acompanha."
+        : "Nenhum anúncio com esses filtros. Tente outra marca ou limpe a busca."}</div>`;
   ligarCartoes(el);
   const mais = document.getElementById("more"); mais.hidden = arr.length <= limite;
   mais.textContent = `Mostrar mais ${Math.min(60, arr.length-limite)}`;
@@ -707,6 +721,7 @@ fStatus.onchange = () => setEstado({status:fStatus.value});
 fSort.onchange = () => setEstado({sort:fSort.value});
 ovToggle.onclick = () => setEstado({graficos:!estado.graficos});
 document.getElementById("btnView").onclick = () => setEstado({view: estado.view==="grid" ? "list" : "grid"});
+document.getElementById("btnEncerrados").onclick = () => setEstado({encerrados: !estado.encerrados});
 document.getElementById("tblDiaBtn").onclick = e => { const t = document.getElementById("tblDia"); t.hidden = !t.hidden; e.target.textContent = t.hidden?"Ver tabela":"Ver gráfico"; document.getElementById("chDia").hidden = !t.hidden; };
 document.getElementById("tblFaixaBtn").onclick = e => { const t = document.getElementById("tblFaixa"); t.hidden = !t.hidden; e.target.textContent = t.hidden?"Ver tabela":"Ver gráfico"; document.getElementById("chFaixa").hidden = !t.hidden; };
 
