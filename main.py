@@ -1055,6 +1055,17 @@ async def processar_peca(p, k, uid, source, silencioso=False):
     return True
 
 
+def vendido(p):
+    """A API marca anúncio esgotado/vendido nestes campos. Mercari e Rakuma
+    mostram availableQuantity=1 enquanto à venda e 0 quando vendido."""
+    raw = p.get("raw") or {}
+    if raw.get("isOutOfStock") or raw.get("isNotForSale"):
+        return True
+    if p.get("storeName") in ("Mercari", "Rakuma") and raw.get("availableQuantity") == 0:
+        return True
+    return False
+
+
 async def processar_produto(p, k, silencioso=False):
     """Avalia um anúncio e alerta se for novo. Devolve True se era novo.
 
@@ -1063,6 +1074,9 @@ async def processar_produto(p, k, silencioso=False):
     antigos de uma vez).
     """
     _is_auction = p.get("bids") is not None
+    if vendido(p):
+        _hb_stats["vendidos"] = _hb_stats.get("vendidos", 0) + 1
+        return False
     desc = p["raw"].get("description", "")
     # Grand Seiko, Omega e Cartier têm avaliação própria (categorias separadas).
     gs_data = gs.gs_evaluate(p["title"], p["price"], desc, is_auction=_is_auction) if GS_ATIVO else None
@@ -1284,10 +1298,10 @@ async def search_loop():
                 await safe_message(chat_id=CHAT_ID, text=(
                     f"💓 Bot ativo. Últimas {HEARTBEAT_HOURS:.0f}h: "
                     f"{_hb_stats['ok']} buscas OK, {_hb_stats['novos']} novos, "
-                    f"{_hb_stats['erros']} erros."))
+                    f"{_hb_stats['erros']} erros, {_hb_stats.get('vendidos', 0)} já vendidos ignorados."))
             except Exception:
                 pass
-            _hb_stats.update({"ok": 0, "novos": 0, "erros": 0})
+            _hb_stats.update({"ok": 0, "novos": 0, "erros": 0, "vendidos": 0})
 
         _hb_stats["last_cycle_ts"] = _time.time()
         log.info("Ciclo %s completo. Próximo em %ss.", ciclo, POLL_INTERVAL)
@@ -1456,6 +1470,26 @@ async def start_web_server():
         devolve. /amostra?q=omega+speedmaster&n=3"""
         q = request.query.get("q", "omega speedmaster")[:60]
         n = min(int(request.query.get("n", "3")), 8)
+        if request.query.get("stats"):
+            paginas = min(int(request.query.get("pages", "1")), 4)
+            est = {}
+            for pg in range(1, paginas + 1):
+                try:
+                    prods = await asyncio.to_thread(fetch_keyword, q, pg)
+                except Exception as e:
+                    est["erro_pag_%s" % pg] = str(e)
+                    break
+                for p in prods:
+                    raw = p["raw"]
+                    e = est.setdefault(p["storeName"], {"total": 0, "isOutOfStock": 0,
+                                                        "isNotForSale": 0, "qtd0": 0, "vendido": 0})
+                    e["total"] += 1
+                    e["isOutOfStock"] += bool(raw.get("isOutOfStock"))
+                    e["isNotForSale"] += bool(raw.get("isNotForSale"))
+                    e["qtd0"] += raw.get("availableQuantity") == 0
+                    e["vendido"] += vendido(p)
+                await asyncio.sleep(2)
+            return web.Response(text=_json.dumps(est), content_type="application/json")
         try:
             prods = await asyncio.to_thread(fetch_keyword, q, 1)
         except Exception as e:
