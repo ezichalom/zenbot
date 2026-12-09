@@ -340,6 +340,7 @@ _LINHAS = [
     ("Omega",   ("aqua terra", "aquaterra", "アクアテラ"),               "Aqua Terra"),
     ("Omega",   ("speedmaster", "speed master", "スピードマスター", "スピマス"), "Speedmaster"),
     ("Omega",   ("seamaster", "シーマスター"),                           "Seamaster"),
+    ("Cartier", ("roadster", "ロードスター"),                            "Roadster"),
     ("Cartier", ("panth", "パンテール", "pantera"),                      "Panthère"),
     ("Cartier", ("chronoscaph", "クロノスカフ", "must 21", "マスト21"),   "Chronoscaph 21"),
     ("Bvlgari", ("aluminium", "alumínio", "aluminio", "アルミニウム",
@@ -365,8 +366,7 @@ def teto_de(marca, ref, linha):
         return {"Speedmaster": om.OMEGA_GEN_SPEED_BRL, "Seamaster": om.OMEGA_GEN_SEA_BRL,
                 "Aqua Terra": om.OMEGA_GEN_AQUA_BRL}.get(linha)
     if marca == "Cartier":
-        return {"Panthère": ct.PANTHERE_MAX_BRL,
-                "Chronoscaph 21": ct.CHRONOSCAPH_MAX_BRL}.get(linha, ct.CARTIER_MAX_COMPRA_BRL)
+        return ct._TETOS.get(linha, ct.CARTIER_MAX_COMPRA_BRL)
     if marca == "Bvlgari":
         return BRAND_MAX_PRICE_BRL["bvlgari"]
     if marca == "Grand Seiko":
@@ -469,9 +469,10 @@ KEYWORDS = [
 
 # Categorias com módulo próprio. Liga/desliga aqui.
 # 07/12/2026: Grand Seiko religado, Cartier pausado, Jaeger-LeCoultre novo.
+# 09/12/2026: Cartier volta só com Roadster (até R$ 13.000).
 GS_ATIVO      = True
 OMEGA_ATIVO   = True
-CARTIER_ATIVO = False
+CARTIER_ATIVO = True    # 09/12: só Roadster (ver cartier.CARTIER_LINHAS_ATIVAS)
 JLC_ATIVO     = True
 
 # Keywords que já rodavam antes da "semente por keyword" existir: não
@@ -966,7 +967,7 @@ def fetch_keyword(keyword, page=1):
         max_p = int(om.OMEGA_MAX_COMPRA_BRL / om.JPY_TO_BRL)  # ~R$10.000 em ¥
     elif keyword in ct.CARTIER_KEYWORDS:
         min_p = None
-        max_p = int(ct.CARTIER_MAX_COMPRA_BRL / ct.JPY_TO_BRL)  # ~R$16.000 em ¥
+        max_p = int(ct.CARTIER_MAX_COMPRA_BRL / ct.JPY_TO_BRL)  # teto da linha ativa (Roadster R$13.000)
     elif keyword in jl.JLC_KEYWORDS:
         min_p = None
         max_p = int(jl.JLC_MAX_COMPRA_BRL / jl.JPY_TO_BRL)      # ~R$6.800 em ¥
@@ -995,7 +996,8 @@ def marca_peca(titulo):
             return "Omega", "Speedmaster"
         return None, None          # peça de Seamaster/Aqua Terra: linha desligada
     if CARTIER_ATIVO and ct.is_cartier(t):
-        return "Cartier", linha_de("Cartier", titulo)
+        lin = linha_de("Cartier", titulo)
+        return ("Cartier", lin) if lin in ct.CARTIER_LINHAS_ATIVAS else (None, None)
     if "bvlgari" in t or "ブルガリ" in t:
         return "Bvlgari", linha_de("Bvlgari", titulo)
     return None, None

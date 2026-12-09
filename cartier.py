@@ -1,9 +1,10 @@
 """
 cartier.py — Categoria Cartier (arbitragem Japão → Brasil)
 ===========================================================
-Linhas monitoradas:
-  • Panthère de Cartier      — teto R$ 16.000
-  • Chronoscaph 21 (Must 21) — teto R$ 6.000
+Linhas (liga/desliga em CARTIER_LINHAS_ATIVAS):
+  • Roadster                 — teto R$ 13.000   ← ativa (09/12/2026)
+  • Panthère de Cartier      — teto R$ 16.000   (pausada)
+  • Chronoscaph 21 (Must 21) — teto R$ 6.000    (pausada)
 
 Particularidades:
   - Panthère é majoritariamente FEMININO → aqui NÃO bloqueamos "ladies".
@@ -18,20 +19,31 @@ from acessorios import eh_acessorio, normaliza
 
 JPY_TO_BRL = 0.035
 
-CARTIER_MAX_COMPRA_BRL = 16_000
 PANTHERE_MAX_BRL = 16_000
 CHRONOSCAPH_MAX_BRL = 6_000
+ROADSTER_MAX_BRL = 13_000
+
+# 09/12/2026: Ezi pediu Cartier só Roadster, até R$ 13.000.
+CARTIER_LINHAS_ATIVAS = {"Roadster"}
+_TETOS = {"Roadster": ROADSTER_MAX_BRL, "Panthère": PANTHERE_MAX_BRL,
+          "Chronoscaph 21": CHRONOSCAPH_MAX_BRL}
+# teto da busca na API = maior teto entre as linhas ativas
+CARTIER_MAX_COMPRA_BRL = max(_TETOS[l] for l in CARTIER_LINHAS_ATIVAS)
 PISO_FIXO_JPY = int(2000 / JPY_TO_BRL)   # ~R$2.000
 
 # ── Keywords de busca (amplas — o filtro faz o resto) ──
-CARTIER_KEYWORDS = [
-    "cartier panthere", "カルティエ パンテール",
-    "cartier chronoscaph", "カルティエ クロノスカフ",
-]
+_KEYWORDS_POR_LINHA = {
+    "Roadster":       ["cartier roadster", "カルティエ ロードスター"],
+    "Panthère":       ["cartier panthere", "カルティエ パンテール"],
+    "Chronoscaph 21": ["cartier chronoscaph", "カルティエ クロノスカフ"],
+}
+CARTIER_KEYWORDS = [k for l in _KEYWORDS_POR_LINHA if l in CARTIER_LINHAS_ATIVAS
+                    for k in _KEYWORDS_POR_LINHA[l]]
 
 # ── Identificação das linhas ──
 PANTHERE_TERMS = ["panthere", "panthère", "パンテール", "パンテ－ル"]
 CHRONO_TERMS = ["chronoscaph", "クロノスカフ", "クロノスカーフ"]
+ROADSTER_TERMS = ["roadster", "ロードスター"]
 
 # ── Sinal de que é RELÓGIO (obrigatório no Panthère, que divide nome com joias) ──
 WATCH_SIGNAL = ["腕時計", "時計", "watch", "クォーツ", "クオーツ", "quartz",
@@ -74,9 +86,10 @@ def cartier_evaluate(title, price_jpy, description="", is_auction=False):
     if not is_cartier(t):
         return None
 
+    is_roadster = any(x in t for x in ROADSTER_TERMS)
     is_panthere = any(x in t for x in PANTHERE_TERMS)
     is_chrono = any(x in t for x in CHRONO_TERMS)
-    if not (is_panthere or is_chrono):
+    if not (is_roadster or is_panthere or is_chrono):
         return None
 
     # Bloqueios duros
@@ -85,7 +98,12 @@ def cartier_evaluate(title, price_jpy, description="", is_auction=False):
     if any(f in t for f in FALSO):
         return None
 
-    if is_panthere:
+    if is_roadster:
+        # Roadster: masculino (o SM é feminino → fora junto com "レディース")
+        if any(f in t for f in FEMININO) or re.search(r"(?<![a-z])sm(?![a-z])", t):
+            return None
+        linha, teto = "Roadster", ROADSTER_MAX_BRL
+    elif is_panthere:
         # Panthère divide nome com joias: exige sinal de relógio e bloqueia joia.
         if any(j in t for j in JOIA):
             return None
@@ -99,8 +117,11 @@ def cartier_evaluate(title, price_jpy, description="", is_auction=False):
             return None
         linha, teto = "Chronoscaph 21", CHRONOSCAPH_MAX_BRL
 
+    if linha not in CARTIER_LINHAS_ATIVAS:
+        return None
+
     brl = _brl(price_jpy)
-    if brl <= 0 or brl > min(teto, CARTIER_MAX_COMPRA_BRL):
+    if brl <= 0 or brl > teto:
         return None
     if not is_auction and price_jpy < PISO_FIXO_JPY:
         return None
@@ -115,5 +136,5 @@ def cartier_evaluate(title, price_jpy, description="", is_auction=False):
     else:
         classificacao = "ANALISAR"
 
-    return {"linha": linha, "ref": ref, "preco_brl": brl,
+    return {"linha": linha, "ref": ref, "preco_brl": brl, "teto": teto,
             "classificacao": classificacao}
