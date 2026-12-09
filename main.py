@@ -1451,6 +1451,27 @@ async def start_web_server():
                             content_type="application/json")
     app.router.add_get("/config.json", config_json)
 
+    async def amostra(request):
+        """TEMPORÁRIO (diagnóstico de anúncio vendido): campos brutos que a API
+        devolve. /amostra?q=omega+speedmaster&n=3"""
+        q = request.query.get("q", "omega speedmaster")[:60]
+        n = min(int(request.query.get("n", "3")), 8)
+        try:
+            prods = await asyncio.to_thread(fetch_keyword, q, 1)
+        except Exception as e:
+            return web.Response(text=_json.dumps({"erro": str(e)}), content_type="application/json")
+        por_loja = {}
+        for p in prods:
+            lst = por_loja.setdefault(p["storeName"], [])
+            if len(lst) < n:
+                raw = p["raw"]
+                lst.append({k: (v if not isinstance(v, (list, dict)) or k in ("additionalData", "seller")
+                                else f"<{type(v).__name__} {len(v)}>")
+                            for k, v in raw.items() if k not in ("description",)})
+        return web.Response(text=_json.dumps(por_loja, ensure_ascii=False, default=str),
+                            content_type="application/json")
+    app.router.add_get("/amostra", amostra)
+
     runner = web.AppRunner(app)
     await runner.setup()
     port = int(os.getenv("PORT", "8080"))
