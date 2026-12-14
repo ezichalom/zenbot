@@ -313,10 +313,12 @@ def salvar_oportunidade(uid, marca, ref, titulo, preco_brl, preco_jpy,
     """, (uid, marca, ref, titulo, preco_brl, preco_jpy, tipo, status, venda, foto, url,
           datetime.now(timezone.utc).isoformat(), linha, teto_brl, fim, categoria,
           1 if alertado else 0, titulo_orig))
-    # Buffer circular: mantém só as OPS_LIMIT mais recentes.
+    # Buffer circular: passou do limite, sai primeiro peça, depois relógio
+    # (sempre o mais antigo de cada grupo).
     cursor.execute("""
         DELETE FROM oportunidades WHERE uid NOT IN (
-            SELECT uid FROM oportunidades ORDER BY ts DESC LIMIT ?
+            SELECT uid FROM oportunidades
+            ORDER BY CASE WHEN categoria='peca' THEN 1 ELSE 0 END, ts DESC LIMIT ?
         )
     """, (OPS_LIMIT,))
     conn.commit()
@@ -342,6 +344,46 @@ def listar_oportunidades():
         d["preco_ant_brl"] = int(d["preco_ant_jpy"] * JPY_TO_BRL) if d["preco_ant_jpy"] else None
         out.append(d)
     return out
+
+
+# Faxina do painel (roda no início e a cada ciclo). Dias ajustáveis no Railway.
+PAINEL_DIAS_RELOGIO  = int(os.getenv("PAINEL_DIAS_RELOGIO", "30"))   # relógio sai depois de 30 dias
+PAINEL_DIAS_PECA     = int(os.getenv("PAINEL_DIAS_PECA", "7"))       # peça sai depois de 7 dias
+PAINEL_DIAS_ENCERRADO = int(os.getenv("PAINEL_DIAS_ENCERRADO", "2")) # leilão sai 2 dias após fechar
+
+
+def _dt(txt):
+    try:
+        d = datetime.fromisoformat(txt)
+        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
+
+
+def limpar_antigos(compactar=False):
+    """Apaga do painel o que já ficou velho e os leilões que já acabaram.
+    O 'seen' (anúncios já vistos) NÃO é apagado: assim nada volta a alertar."""
+    agora = datetime.now(timezone.utc)
+    corte_rel = (agora - timedelta(days=PAINEL_DIAS_RELOGIO)).isoformat()
+    corte_pec = (agora - timedelta(days=PAINEL_DIAS_PECA)).isoformat()
+    cursor.execute("DELETE FROM oportunidades WHERE COALESCE(categoria,'relogio')!='peca' AND ts < ?", (corte_rel,))
+    n_rel = cursor.rowcount
+    cursor.execute("DELETE FROM oportunidades WHERE categoria='peca' AND ts < ?", (corte_pec,))
+    n_pec = cursor.rowcount
+    limite_enc = agora - timedelta(days=PAINEL_DIAS_ENCERRADO)
+    cursor.execute("""SELECT o.uid, COALESCE(o.fim, a.end_time) FROM oportunidades o
+                      LEFT JOIN auctions a ON a.id = o.uid WHERE COALESCE(o.fim, a.end_time) IS NOT NULL""")
+    enc = [u for u, f in cursor.fetchall() if (_dt(f) or agora) < limite_enc]
+    cursor.executemany("DELETE FROM oportunidades WHERE uid=?", [(u,) for u in enc])
+    cursor.execute("SELECT id, end_time FROM auctions")
+    acabou = [i for i, f in cursor.fetchall() if (_dt(f) or agora) < agora - timedelta(days=1)]
+    cursor.executemany("DELETE FROM auctions WHERE id=?", [(i,) for i in acabou])
+    conn.commit()
+    if n_rel or n_pec or enc or acabou:
+        log.info("Faxina do painel: %s relógios > %sd, %s peças > %sd, %s leilões encerrados; %s leilões fora do monitor.",
+                 n_rel, PAINEL_DIAS_RELOGIO, n_pec, PAINEL_DIAS_PECA, len(enc), len(acabou))
+    if compactar:
+        conn.execute("VACUUM")
 
 
 def atualizar_preco_painel(uid, novo_jpy, antigo_jpy=None):
@@ -1333,6 +1375,10 @@ async def search_loop():
             _hb_stats.update({"ok": 0, "novos": 0, "erros": 0, "vendidos": 0})
 
         _hb_stats["last_cycle_ts"] = _time.time()
+        try:
+            limpar_antigos()
+        except Exception as e:
+            log.warning("Faxina do painel falhou: %s", e)
         log.info("Ciclo %s completo. Próximo em %ss.", ciclo, POLL_INTERVAL)
         await asyncio.sleep(POLL_INTERVAL)
 
@@ -1452,7 +1498,8 @@ async def start_web_server():
         resp = web.Response(
             text=_json.dumps(ops, ensure_ascii=False),
             content_type="application/json",
-            headers={"Access-Control-Allow-Origin": "*"},  # deixa a página ler
+            headers={"Access-Control-Allow-Origin": "*",   # deixa a página ler
+                     "Cache-Control": "no-store"},
         )
         resp.enable_compression()   # ~900 KB → ~150 KB (o painel baixa a cada 3 min)
         return resp
@@ -1470,6 +1517,8 @@ async def start_web_server():
             "segundos_desde_ultima_busca_ok": atraso if _hb_stats["last_ok_ts"] else None,
             "segundos_no_ar": int(agora - _hb_stats["inicio"]),
             "erros_desde_heartbeat": _hb_stats["erros"],
+            "banco_mb": round(os.path.getsize(DB_PATH) / 1e6, 1) if os.path.exists(DB_PATH) else None,
+            "itens_no_painel": cursor.execute("SELECT COUNT(*) FROM oportunidades").fetchone()[0],
         })
         return web.Response(text=corpo, content_type="application/json",
                             status=200 if atraso <= limite else 503)
@@ -1478,7 +1527,8 @@ async def start_web_server():
         # serve a página se o arquivo existir; senão, um aviso simples.
         try:
             with open("painel.html", encoding="utf-8") as f:
-                return web.Response(text=f.read(), content_type="text/html")
+                return web.Response(text=f.read(), content_type="text/html",
+                                    headers={"Cache-Control": "no-cache"})
         except FileNotFoundError:
             return web.Response(text="Radar rodando. Dados em /dados.json",
                                 content_type="text/plain")
@@ -1548,6 +1598,7 @@ async def main():
         marcar_keywords_existentes()
         limpar_lixo_painel()
         preencher_campos_painel()
+        limpar_antigos(compactar=True)
     except Exception as e:
         log.warning("Painel: falha ao arrumar oportunidades antigas: %s", e)
     log.info("ZenScrapperBot v2 iniciado — API stream | %s keywords | poll=%ss",
