@@ -187,7 +187,11 @@ cursor.execute("""
 """)
 cursor.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
 # Colunas novas do painel (linha do relógio, teto de compra, fim do leilão).
-for _col, _tipo in (("linha", "TEXT"), ("teto_brl", "INTEGER"), ("fim", "TEXT"), ("categoria", "TEXT")):
+# alertado: 1 = foi pro Telegram, 0 = só painel (semente silenciosa / peça sem
+# grupo), NULL = anterior a essa coluna. titulo_orig: título original em japonês.
+# preco_ant_jpy: preço antes da última queda (o alerta de queda também atualiza o painel).
+for _col, _tipo in (("linha", "TEXT"), ("teto_brl", "INTEGER"), ("fim", "TEXT"), ("categoria", "TEXT"),
+                    ("alertado", "INTEGER"), ("titulo_orig", "TEXT"), ("preco_ant_jpy", "INTEGER")):
     try:
         cursor.execute(f"ALTER TABLE oportunidades ADD COLUMN {_col} {_tipo}")
     except sqlite3.OperationalError:
@@ -294,7 +298,8 @@ OPS_LIMIT = int(os.getenv("OPS_LIMIT", "2000"))
 
 def salvar_oportunidade(uid, marca, ref, titulo, preco_brl, preco_jpy,
                         tipo, status, venda, foto, url,
-                        linha=None, teto_brl=None, fim=None, categoria="relogio"):
+                        linha=None, teto_brl=None, fim=None, categoria="relogio",
+                        alertado=True, titulo_orig=None):
     """Grava a oportunidade e mantém o buffer no limite (apaga as mais antigas)."""
     if linha is None:
         linha = linha_de(marca, titulo)
@@ -303,10 +308,11 @@ def salvar_oportunidade(uid, marca, ref, titulo, preco_brl, preco_jpy,
     cursor.execute("""
         INSERT OR REPLACE INTO oportunidades
         (uid, marca, ref, titulo, preco_brl, preco_jpy, tipo, status, venda, foto, url, ts,
-         linha, teto_brl, fim, categoria)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+         linha, teto_brl, fim, categoria, alertado, titulo_orig)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     """, (uid, marca, ref, titulo, preco_brl, preco_jpy, tipo, status, venda, foto, url,
-          datetime.now(timezone.utc).isoformat(), linha, teto_brl, fim, categoria))
+          datetime.now(timezone.utc).isoformat(), linha, teto_brl, fim, categoria,
+          1 if alertado else 0, titulo_orig))
     # Buffer circular: mantém só as OPS_LIMIT mais recentes.
     cursor.execute("""
         DELETE FROM oportunidades WHERE uid NOT IN (
@@ -320,19 +326,35 @@ def listar_oportunidades():
     cursor.execute("""
         SELECT o.uid, o.marca, o.ref, o.titulo, o.preco_brl, o.preco_jpy, o.tipo, o.status,
                o.venda, o.foto, o.url, o.ts, o.linha, o.teto_brl,
-               COALESCE(o.fim, a.end_time), a.price, COALESCE(o.categoria, 'relogio')
+               COALESCE(o.fim, a.end_time), a.price, COALESCE(o.categoria, 'relogio'),
+               o.alertado, o.preco_ant_jpy
         FROM oportunidades o LEFT JOIN auctions a ON a.id = o.uid
         ORDER BY o.ts DESC
     """)
     cols = ["uid","marca","ref","titulo","preco_brl","preco_jpy","tipo","status","venda",
-            "foto","url","ts","linha","teto_brl","fim","lance_jpy","categoria"]
+            "foto","url","ts","linha","teto_brl","fim","lance_jpy","categoria",
+            "alertado","preco_ant_jpy"]
     out = []
     for row in cursor.fetchall():
         d = dict(zip(cols, row))
         d["loja"] = d["uid"].split(":", 1)[0]
         d["lance_brl"] = int(d["lance_jpy"] * JPY_TO_BRL) if d["lance_jpy"] else None
+        d["preco_ant_brl"] = int(d["preco_ant_jpy"] * JPY_TO_BRL) if d["preco_ant_jpy"] else None
         out.append(d)
     return out
+
+
+def atualizar_preco_painel(uid, novo_jpy, antigo_jpy=None):
+    """Preço fixo mudou: o painel passa a mostrar o preço atual (antes ficava
+    o da 1ª vez, e não batia com o alerta de queda do Telegram)."""
+    if antigo_jpy is not None and novo_jpy < antigo_jpy:
+        cursor.execute("""UPDATE oportunidades SET preco_jpy=?, preco_brl=?,
+                          preco_ant_jpy=COALESCE(preco_ant_jpy, ?) WHERE uid=?""",
+                       (novo_jpy, int(novo_jpy * JPY_TO_BRL), antigo_jpy, uid))
+    else:
+        cursor.execute("UPDATE oportunidades SET preco_jpy=?, preco_brl=? WHERE uid=?",
+                       (novo_jpy, int(novo_jpy * JPY_TO_BRL), uid))
+    conn.commit()
 
 
 # Linha e teto de compra (R$) de cada anúncio — mostrados no painel.
@@ -1048,6 +1070,7 @@ async def processar_peca(p, k, uid, source, silencioso=False):
             status="PECA", venda=None, foto=p.get("image"), url=build_link(p),
             linha=linha, teto_brl=teto, categoria="peca",
             fim=p["auctionEndTime"].isoformat() if p.get("auctionEndTime") else None,
+            alertado=bool(CHAT_ID_PECAS) and not silencioso, titulo_orig=p["title"],
         )
     except Exception as e:
         log.warning("Falha ao salvar peça: %s", e)
@@ -1126,8 +1149,11 @@ async def processar_produto(p, k, silencioso=False):
                 await asyncio.sleep(1)
             set_sku_price(uid, p["price"])
             save_price_history(k, p["price"], source)
+            atualizar_preco_painel(uid, p["price"], prev)
         elif prev is None or p["price"] != prev:
             set_sku_price(uid, p["price"])  # registra/atualiza base
+            if prev is not None:
+                atualizar_preco_painel(uid, p["price"])
         return False
 
     # Dedup por CONTEÚDO: mesmo relógio em outra loja = não repete.
@@ -1185,6 +1211,7 @@ async def processar_produto(p, k, silencioso=False):
             foto=p.get("image"), url=build_link(p),
             linha=_linha or linha_de(_marca, p["title"]),
             fim=p["auctionEndTime"].isoformat() if p.get("auctionEndTime") else None,
+            alertado=not silencioso, titulo_orig=p["title"],
         )
     except Exception as e:
         log.warning("Falha ao salvar oportunidade: %s", e)

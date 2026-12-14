@@ -372,7 +372,7 @@ const cambio = () => CUSTO.cambio || CAMBIO_DIA || CAMBIO_BOT;
 let salvos = new Set(LS.get("radar_salvos_v1", []).filter(Boolean));
 let estado = Object.assign({marca:"all", q:"", tipo:"all", status:"all", sort:"recent", view:"grid", graficos:true, encerrados:false},
                            LS.get("radar_estado_v1", {}));
-let limite = 60;
+let limite = 60, ocultosEncerrados = 0;
 
 const brl = n => n==null ? "—" : "R$ " + Math.round(n).toLocaleString("pt-BR");
 const iene = n => n==null ? "—" : "¥" + Math.round(n).toLocaleString("pt-BR");
@@ -608,6 +608,8 @@ function cartao(d){
   else if (vm!=null && vm >= 0.1) chips.push(`<span class="chip">${pct(vm)} acima da mediana</span>`);
   if (fim && fim > Date.now()) chips.push(`<span class="chip" title="Horário de Brasília">⏱ termina ${horaBR(fim)}</span>`);
   if (d.venda) chips.push(`<span class="chip">Venda ${esc(d.venda)}</span>`);
+  if (d.preco_ant_brl && d.tipo!=="Leilão") chips.push(`<span class="chip good" title="O bot avisou a queda no Telegram">↓ baixou de ${brl(d.preco_ant_brl)}</span>`);
+  if (d.alertado===0) chips.push(`<span class="chip" title="Achado numa varredura de páginas antigas (ou peça sem grupo configurado): entrou no painel sem aviso no Telegram">Só no painel</span>`);
   const preco = d.tipo==="Leilão" && d.lance_brl ? precoBRL(d) : precoBRL(d);
   const lance = d.tipo==="Leilão" ? (d.lance_jpy ? "lance atual" : "lance") : "";
   const relo = fim ? `<span class="clock ${fim-Date.now()<3*3600e3?"soon":""}" title="Termina ${horaBR(fim)} (Brasília)">${fim>Date.now()?"fecha em "+relogio(fim):"encerrado"}</span>` : "";
@@ -665,13 +667,14 @@ function filtrar(){
   const q = estado.q.trim().toLowerCase();
   const base = estado.marca==="__pecas__" ? PECAS : estado.marca==="__salvos__" ? TODOS : D;
   const agora = Date.now();
+  ocultosEncerrados = 0;
   let arr = base.filter(d => {
     if (estado.marca==="__salvos__"){ if (!salvos.has(d.uid)) return false; }
     else if (!["all","__pecas__"].includes(estado.marca) && d.marca!==estado.marca) return false;
-    if (!estado.encerrados){ const f = fimLeilao(d); if (f && f < agora - 3600e3) return false; }
     if (estado.tipo!=="all" && d.tipo!==estado.tipo) return false;
     if (estado.status!=="all" && d.status!==estado.status) return false;
     if (q && !`${d.titulo} ${d.ref||""} ${d.linha||""} ${d.marca} ${d.loja}`.toLowerCase().includes(q)) return false;
+    if (!estado.encerrados){ const f = fimLeilao(d); if (f && f < agora - 3600e3){ ocultosEncerrados++; return false; } }
     return true;
   });
   const s = estado.sort;
@@ -690,7 +693,18 @@ function renderFeed(resetLimite=true){
   document.getElementById("feedTitle").textContent = titulos[estado.marca] || estado.marca;
   document.getElementById("feedCount").textContent = `${arr.length} ${arr.length===1?"anúncio":"anúncios"}`;
   const be = document.getElementById("btnEncerrados");
-  be.textContent = estado.encerrados ? "Esconder leilões encerrados" : "Mostrar leilões encerrados";
+  be.textContent = estado.encerrados ? "Esconder leilões encerrados"
+    : ocultosEncerrados ? `Mostrar ${ocultosEncerrados} ${ocultosEncerrados===1?"leilão encerrado":"leilões encerrados"}` : "Mostrar leilões encerrados";
+  const filtrosAtivos = estado.tipo!=="all" || estado.status!=="all" || estado.q.trim();
+  if (filtrosAtivos){
+    const fc = document.getElementById("feedCount");
+    fc.innerHTML = `${esc(fc.textContent)} · <button class="linkbtn" id="btnLimpar">Limpar filtros</button>`;
+    document.getElementById("btnLimpar").onclick = () => {
+      const b = document.getElementById("q"); if (b) b.value = "";
+      document.getElementById("fTipo").value = "all"; document.getElementById("fStatus").value = "all";
+      setEstado({tipo:"all", status:"all", q:""});
+    };
+  }
   be.setAttribute("aria-pressed", estado.encerrados);
   el.innerHTML = arr.length ? arr.slice(0, limite).map(cartao).join("")
     : `<div class="empty">${estado.marca==="__salvos__" ? "Nenhum anúncio salvo. Toque em ☆ Salvar num anúncio para guardá-lo aqui."

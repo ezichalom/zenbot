@@ -38,6 +38,7 @@ LIXO = [
     # ferramentas / guarda / limpeza
     "工具", "ワインダー", "winder", "ワインディングマシーン", "保護フィルム",
     "クリーナー", "cleaner", "クラウンタイトニックス",
+    "ルーペ", "loupe", "研磨機", "什器", "スノードーム", "snow globe", "snowglobe",
     # livro / revista / catálogo
     "冊子", "カタログ", "catalog", "マスターブック", "ブック", "book",
     "単行本", "文庫本", "書籍", "雑誌", "magazine", "mook", "写真集",
@@ -45,7 +46,7 @@ LIXO = [
     "同人誌", "ブランディング", "講義録",
     # serviço (conserto/revisão oferecido)
     "させて頂きます", "分解掃除", "熟練職人", "時計修理工房", "腕時計修理",
-    "修理券", "ふるさと納税",
+    "修理券", "ふるさと納税", "承ります",
     # anúncio impresso / brinde / roupa / tranqueira com a marca
     "広告", "新聞", "ノベルティ", "景品", "カフス", "cufflink", "ピンバッチ",
     "ピンバッジ", "バッジ", "badge", "ネクタイ", "タイピン", "キーホルダー",
