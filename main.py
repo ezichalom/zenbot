@@ -527,6 +527,9 @@ KEYWORDS = [
     # As referências específicas filtram via MUST_HAVE. Vão pro privado.
     "bvlgari diagono","bvlgari aluminium",
     "ブルガリ ディアゴノ","ブルガリ アルミニウム",
+    # 15/12/2026: SD38S (Diagono Scuba) com busca própria — antes só aparecia
+    # se viesse no meio da busca ampla. Teto = o do Bvlgari (BRAND_MAX_PRICE_BRL). Vai pro grupo.
+    "bvlgari sd38s","ブルガリ sd38s","ブルガリ ディアゴノ スクーバ",
     # Omega — DESATIVADO a pedido do Ezi (remova os # para reativar)
     # "omega","オメガ","speedmaster","3513",
 ]
