@@ -3,8 +3,17 @@ cartier.py — Categoria Cartier (arbitragem Japão → Brasil)
 ===========================================================
 Linhas (liga/desliga em CARTIER_LINHAS_ATIVAS):
   • Roadster                 — teto R$ 13.000   ← ativa (09/12/2026)
-  • Panthère de Cartier      — teto R$ 16.000   (pausada)
+  • Panthère de Cartier      — teto R$ 8.400    ← ativa (16/12/2026)
+  • Tank (Must, Solo...)     — teto R$ 11.800   ← ativa (16/12/2026)
+  • Ronde (Solo, Must...)    — teto R$ 9.200    ← ativa (16/12/2026)
   • Chronoscaph 21 (Must 21) — teto R$ 6.000    (pausada)
+
+16/12/2026: análise do grupo Vintage House (WhatsApp) mostrou Tank, Ronde e
+Panthère vendendo bem no Brasil. O Ezi pediu teto 30% abaixo da mediana de
+preço no Japão, pra só avisar quando aparecer barato:
+  Tank Must ¥483.600 → R$16.900 × 0,7 ≈ R$11.800
+  Ronde Solo ¥375.400 → R$13.100 × 0,7 ≈ R$9.200
+  Panthère (painel do bot) R$12.060 × 0,7 ≈ R$8.400
 
 Particularidades:
   - Panthère é majoritariamente FEMININO → aqui NÃO bloqueamos "ladies".
@@ -19,13 +28,17 @@ from acessorios import eh_acessorio, normaliza
 
 JPY_TO_BRL = 0.035
 
-PANTHERE_MAX_BRL = 16_000
+PANTHERE_MAX_BRL = 8_400
+TANK_MAX_BRL = 11_800
+RONDE_MAX_BRL = 9_200
 CHRONOSCAPH_MAX_BRL = 6_000
 ROADSTER_MAX_BRL = 13_000
 
 # 09/12/2026: Ezi pediu Cartier só Roadster, até R$ 13.000.
-CARTIER_LINHAS_ATIVAS = {"Roadster"}
+# 16/12/2026: + Panthère, Tank e Ronde (teto 30% abaixo do Japão).
+CARTIER_LINHAS_ATIVAS = {"Roadster", "Panthère", "Tank", "Ronde"}
 _TETOS = {"Roadster": ROADSTER_MAX_BRL, "Panthère": PANTHERE_MAX_BRL,
+          "Tank": TANK_MAX_BRL, "Ronde": RONDE_MAX_BRL,
           "Chronoscaph 21": CHRONOSCAPH_MAX_BRL}
 # teto da busca na API = maior teto entre as linhas ativas
 CARTIER_MAX_COMPRA_BRL = max(_TETOS[l] for l in CARTIER_LINHAS_ATIVAS)
@@ -36,6 +49,8 @@ _KEYWORDS_POR_LINHA = {
     "Roadster":       ["cartier roadster", "カルティエ ロードスター"],
     "Panthère":       ["cartier panthere", "カルティエ パンテール"],
     "Chronoscaph 21": ["cartier chronoscaph", "カルティエ クロノスカフ"],
+    "Tank":           ["cartier tank", "カルティエ タンク", "カルティエ マストタンク"],
+    "Ronde":          ["cartier ronde", "カルティエ ロンド"],
 }
 CARTIER_KEYWORDS = [k for l in _KEYWORDS_POR_LINHA if l in CARTIER_LINHAS_ATIVAS
                     for k in _KEYWORDS_POR_LINHA[l]]
@@ -44,6 +59,8 @@ CARTIER_KEYWORDS = [k for l in _KEYWORDS_POR_LINHA if l in CARTIER_LINHAS_ATIVAS
 PANTHERE_TERMS = ["panthere", "panthère", "パンテール", "パンテ－ル"]
 CHRONO_TERMS = ["chronoscaph", "クロノスカフ", "クロノスカーフ"]
 ROADSTER_TERMS = ["roadster", "ロードスター"]
+TANK_RE = re.compile(r"tank|タンク")
+RONDE_RE = re.compile(r"ronde|ロンド(?!ン)")
 
 # ── Sinal de que é RELÓGIO (obrigatório no Panthère, que divide nome com joias) ──
 WATCH_SIGNAL = ["腕時計", "時計", "watch", "クォーツ", "クオーツ", "quartz",
@@ -89,7 +106,9 @@ def cartier_evaluate(title, price_jpy, description="", is_auction=False):
     is_roadster = any(x in t for x in ROADSTER_TERMS)
     is_panthere = any(x in t for x in PANTHERE_TERMS)
     is_chrono = any(x in t for x in CHRONO_TERMS)
-    if not (is_roadster or is_panthere or is_chrono):
+    is_tank = bool(TANK_RE.search(t))
+    is_ronde = bool(RONDE_RE.search(t))
+    if not (is_roadster or is_panthere or is_chrono or is_tank or is_ronde):
         return None
 
     # Bloqueios duros
@@ -111,6 +130,14 @@ def cartier_evaluate(title, price_jpy, description="", is_auction=False):
             return None
         linha, teto = "Panthère", PANTHERE_MAX_BRL
         # (feminino NÃO bloqueia no Panthère — é a maior parte do mercado)
+    elif is_tank or is_ronde:
+        # Tank/Ronde: modelos femininos (SM) vendem bem no Brasil → não bloqueia.
+        if any(j in t for j in JOIA):
+            return None
+        if not any(w in t for w in WATCH_SIGNAL):
+            return None
+        linha = "Tank" if is_tank else "Ronde"
+        teto = _TETOS[linha]
     else:
         # Chronoscaph é masculino: bloqueia feminino.
         if any(f in t for f in FEMININO):

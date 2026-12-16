@@ -36,6 +36,7 @@ import grand_seiko as gs
 import omega as om
 import cartier as ct
 import jaeger as jl
+import tag as tg
 from acessorios import eh_acessorio, normaliza, classificar
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -522,6 +523,9 @@ _LINHAS = [
     ("Cartier", ("roadster", "ロードスター"),                            "Roadster"),
     ("Cartier", ("panth", "パンテール", "pantera"),                      "Panthère"),
     ("Cartier", ("chronoscaph", "クロノスカフ", "must 21", "マスト21"),   "Chronoscaph 21"),
+    ("Cartier", ("tank", "タンク"),                                      "Tank"),
+    ("Cartier", ("ronde", "ロンド"),                                     "Ronde"),
+    ("Tag Heuer", ("senna", "セナ", "cg11"),                             "S/el Senna"),
     ("Bvlgari", ("aluminium", "alumínio", "aluminio", "アルミニウム",
                  "al38", "al44", "ac38"),                               "Aluminium"),
     ("Bvlgari", ("diagono", "ディアゴノ", "scuba", "スクーバ",
@@ -552,6 +556,8 @@ def teto_de(marca, ref, linha):
         return gs.GS_REF_MAX_BRL.get((ref or "").lower(), gs.GS_CATCHALL_BRL)
     if marca == "Jaeger-LeCoultre":
         return jl.JLC_TETOS_BRL.get(linha, jl.JLC_MAX_COMPRA_BRL)
+    if marca == "Tag Heuer":
+        return tg.TAG_TETOS_BRL.get(linha, tg.TAG_MAX_COMPRA_BRL)
     return None
 
 
@@ -657,6 +663,8 @@ GS_ATIVO      = True
 OMEGA_ATIVO   = True
 CARTIER_ATIVO = True    # 09/12: só Roadster (ver cartier.CARTIER_LINHAS_ATIVAS)
 JLC_ATIVO     = True
+# 16/12/2026: Tag Heuer S/el Senna (até R$ 6.000) e Cartier Tank/Ronde/Panthère.
+TAG_ATIVO     = True
 # 16/12/2026: peças desligadas a pedido do Ezi (elo, pulseira, coroa, caixa,
 # papéis são descartados). True volta a mandar pra aba Peças / CHAT_ID_PECAS.
 PECAS_ATIVO   = False
@@ -669,6 +677,7 @@ if GS_ATIVO:      KEYWORDS += gs.GS_KEYWORDS
 if OMEGA_ATIVO:   KEYWORDS += om.OMEGA_KEYWORDS
 if CARTIER_ATIVO: KEYWORDS += ct.CARTIER_KEYWORDS
 if JLC_ATIVO:     KEYWORDS += jl.JLC_KEYWORDS
+if TAG_ATIVO:     KEYWORDS += tg.TAG_KEYWORDS
 
 BAD_WORDS = [
     # (comparado por token_in: "ring" não casa mais dentro de "string" etc.)
@@ -943,8 +952,8 @@ async def send_cartier_item(product, ct_data):
     await safe_message(chat_id=CHAT_ID, text=caption)
 
 
-async def send_jlc_item(product, jl_data):
-    """Alerta de Jaeger-LeCoultre (Club / Memovox). Vai pro grupo."""
+async def send_jlc_item(product, jl_data, titulo="JAEGER-LECOULTRE"):
+    """Alerta de Jaeger-LeCoultre (e Tag Heuer, mesmo formato). Vai pro grupo."""
     price = product["price"]
     etiqueta = {"PRIORIDADE": "🔥 PRIORIDADE", "ACOMPANHAR": "👀 ACOMPANHAR (lance inicial)", "ANALISAR": "🔎 ANALISAR",
                 "JUNK": "⚠️ JUNK/DEFEITO"}.get(jl_data["classificacao"], jl_data["classificacao"])
@@ -960,7 +969,7 @@ async def send_jlc_item(product, jl_data):
     linha_ref = f"📌 {jl_data['linha']}" + (f" | Ref: {jl_data['ref']}" if jl_data["ref"] else "")
     teto_txt = f"{jl_data['teto']:,}".replace(",", ".")
     caption = (
-        f"⌚ JAEGER-LECOULTRE — {etiqueta}\n"
+        f"⌚ {titulo} — {etiqueta}\n"
         f"\n{linha_ref}\n"
         f"📝 {translate(product['title'])[:70]}\n"
         f"💰 Compra: {convert(price)} (teto R$ {teto_txt})\n"
@@ -1161,6 +1170,9 @@ def fetch_keyword(keyword, page=1):
     elif keyword in jl.JLC_KEYWORDS:
         min_p = None
         max_p = int(jl.JLC_MAX_COMPRA_BRL / jl.JPY_TO_BRL)      # ~R$6.800 em ¥
+    elif keyword in tg.TAG_KEYWORDS:
+        min_p = None
+        max_p = int(tg.TAG_MAX_COMPRA_BRL / tg.JPY_TO_BRL)      # ~R$6.000 em ¥
     else:
         min_p = 20_000
 
@@ -1285,13 +1297,15 @@ async def processar_produto(p, k, silencioso=False):
     is_ct = ct_data is not None
     jl_data = None if (is_gs or is_om or is_ct or not JLC_ATIVO) else jl.jlc_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
     is_jl = jl_data is not None
+    tg_data = None if (is_gs or is_om or is_ct or is_jl or not TAG_ATIVO) else tg.tag_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
+    is_tg = tg_data is not None
 
     uid    = f'{p["storeName"]}:{p["sku"]}'
     source = p["storeName"].lower()
 
     # Não é relógio das marcas com módulo: pode ser PEÇA/original (vai pra
     # aba própria) ou LIXO (descarta). Relógio Bvlgari segue pro valid().
-    if not (is_gs or is_om or is_ct or is_jl):
+    if not (is_gs or is_om or is_ct or is_jl or is_tg):
         _cat, _ = classificar(p["title"])
         if _cat == "peca":
             if _is_auction:
@@ -1303,7 +1317,7 @@ async def processar_produto(p, k, silencioso=False):
             return False
 
     # Se não é GS/Omega/Cartier/JLC, aplica o filtro normal (Bvlgari).
-    if not is_gs and not is_om and not is_ct and not is_jl and not valid(p["title"], desc, p["price"], is_auction=_is_auction):
+    if not is_gs and not is_om and not is_ct and not is_jl and not is_tg and not valid(p["title"], desc, p["price"], is_auction=_is_auction):
         if _is_auction:
             remove_auction(uid)   # lance passou do teto: para de avisar
         return False
@@ -1353,9 +1367,9 @@ async def processar_produto(p, k, silencioso=False):
 
     # Leilão começa em ¥1: lance bem abaixo do teto no começo não diz nada
     # sobre o preço final → ACOMPANHAR em vez de PRIORIDADE (16/12).
-    _dados = gs_data or om_data or ct_data or jl_data
+    _dados = gs_data or om_data or ct_data or jl_data or tg_data
     if _is_auction and _dados and _dados.get("classificacao") == "PRIORIDADE":
-        _mc = "Grand Seiko" if is_gs else "Omega" if is_om else "Cartier" if is_ct else "Jaeger-LeCoultre"
+        _mc = "Grand Seiko" if is_gs else "Omega" if is_om else "Cartier" if is_ct else "Jaeger-LeCoultre" if is_jl else "Tag Heuer"
         _teto = teto_de(_mc, _dados.get("ref"), _dados.get("linha") or _mc)
         if _teto and p["price"] * JPY_TO_BRL < LANCE_BAIXO_PCT * _teto:
             _dados["classificacao"] = "ACOMPANHAR"
@@ -1376,6 +1390,10 @@ async def processar_produto(p, k, silencioso=False):
         _marca, _ref, _status, _venda = "Jaeger-LeCoultre", jl_data.get("ref"), jl_data.get("classificacao"), None
         _linha = jl_data.get("linha")
         envio = send_jlc_item(p, jl_data)
+    elif is_tg:
+        _marca, _ref, _status, _venda = "Tag Heuer", tg_data.get("ref"), tg_data.get("classificacao"), None
+        _linha = tg_data.get("linha")
+        envio = send_jlc_item(p, tg_data, titulo="TAG HEUER")
     else:
         _marca, _ref, _status, _venda = "Bvlgari", None, "ANALISAR", None
         _linha = linha_de("Bvlgari", p["title"])
