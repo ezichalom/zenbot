@@ -1712,6 +1712,24 @@ async def start_web_server():
                             content_type="application/json", headers={"Cache-Control": "no-store"})
     app.router.add_get("/feedback.json", feedback_json)
 
+    async def precos_japao(request):
+        """Resumo do preço de compra no Japão por marca/linha (preço fixo, relógio,
+        o que está no painel = últimos ~30 dias). Base pra comparar com o Brasil."""
+        rows = cursor.execute("""SELECT marca, COALESCE(linha, marca), preco_brl FROM oportunidades
+                                 WHERE COALESCE(categoria,'relogio')='relogio' AND tipo != 'Leilão'
+                                 AND preco_brl > 0""").fetchall()
+        g = {}
+        for marca, linha, p in rows:
+            g.setdefault((marca, linha), []).append(p)
+        def q(v, f):
+            v = sorted(v); return v[min(len(v) - 1, int(f * (len(v) - 1) + 0.5))]
+        out = [{"marca": k[0], "linha": k[1], "n": len(v), "min": min(v), "p25": q(v, .25),
+                "mediana": q(v, .5), "p75": q(v, .75)} for k, v in g.items()]
+        out.sort(key=lambda x: (x["marca"], -x["n"]))
+        return web.json_response({"cambio_jpy_brl": JPY_TO_BRL, "itens": out},
+                                 headers={"Cache-Control": "no-store"})
+    app.router.add_get("/precos_japao.json", precos_japao)
+
     async def amostra(request):
         """TEMPORÁRIO (diagnóstico de anúncio vendido): campos brutos que a API
         devolve. /amostra?q=omega+speedmaster&n=3"""
