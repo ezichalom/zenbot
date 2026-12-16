@@ -262,28 +262,9 @@
   <div class="ovhead">
     <h1 id="hoje">Hoje</h1>
     <span class="when" id="atualizado"></span>
-    <button class="ovtoggle" id="ovToggle" aria-expanded="true">Esconder gráficos</button>
+    <button class="ovtoggle" id="ovToggle" aria-expanded="true">Esconder resumo</button>
   </div>
   <div class="tiles" id="tiles"></div>
-  <div class="charts" id="charts">
-    <div class="panel">
-      <div class="panelbar">
-        <div><h2>Anúncios novos por dia</h2><div class="sub">Últimos 14 dias, por marca</div></div>
-        <button class="linkbtn" id="tblDiaBtn">Ver tabela</button>
-      </div>
-      <div class="legend" id="legDia"></div>
-      <div class="chart" id="chDia"></div>
-      <div id="tblDia" hidden></div>
-    </div>
-    <div class="panel">
-      <div class="panelbar">
-        <div><h2>Onde os preços caem em relação ao seu teto</h2><div class="sub">Preço fixo, últimos 30 dias. O traço vertical marca a mediana de cada modelo.</div></div>
-        <button class="linkbtn" id="tblFaixaBtn">Ver tabela</button>
-      </div>
-      <div class="chart" id="chFaixa"></div>
-      <div id="tblFaixa" hidden></div>
-    </div>
-  </div>
 </section>
 
 <section class="wrap best" id="bestSec">
@@ -718,7 +699,6 @@ document.getElementById("more").onclick = () => { limite += 60; renderFeed(false
 
 function sincronizarControles(){
   q.value = estado.q; fTipo.value = estado.tipo; fStatus.value = estado.status; fSort.value = estado.sort;
-  document.getElementById("charts").hidden = !estado.graficos;
   document.getElementById("tiles").hidden = !estado.graficos;
   ovToggle.textContent = estado.graficos ? "Esconder resumo" : "Mostrar resumo";
   ovToggle.setAttribute("aria-expanded", estado.graficos);
@@ -736,8 +716,6 @@ fSort.onchange = () => setEstado({sort:fSort.value});
 ovToggle.onclick = () => setEstado({graficos:!estado.graficos});
 document.getElementById("btnView").onclick = () => setEstado({view: estado.view==="grid" ? "list" : "grid"});
 document.getElementById("btnEncerrados").onclick = () => setEstado({encerrados: !estado.encerrados});
-document.getElementById("tblDiaBtn").onclick = e => { const t = document.getElementById("tblDia"); t.hidden = !t.hidden; e.target.textContent = t.hidden?"Ver tabela":"Ver gráfico"; document.getElementById("chDia").hidden = !t.hidden; };
-document.getElementById("tblFaixaBtn").onclick = e => { const t = document.getElementById("tblFaixa"); t.hidden = !t.hidden; e.target.textContent = t.hidden?"Ver tabela":"Ver gráfico"; document.getElementById("chFaixa").hidden = !t.hidden; };
 
 // ───────────────────────── lightbox ─────────────────────────
 const lb = document.getElementById("lb");
@@ -804,12 +782,11 @@ document.getElementById("btnTema").onclick = () => {
 };
 
 function renderTudo(){
-  sincronizarControles(); mostrarCambio(); renderTiles(); renderGraficoDia(); renderGraficoFaixa();
+  sincronizarControles(); mostrarCambio(); renderTiles();
   renderRail(); renderSeg(); renderFeed(false);
 }
 carregar(); carregarCambio();
 setInterval(carregar, 3*60*1000);
-let rT; addEventListener("resize", () => { clearTimeout(rT); rT = setTimeout(() => { if (D.length){ renderGraficoDia(); renderGraficoFaixa(); } }, 150); });
 setInterval(() => document.querySelectorAll(".clock").length && renderFeed(false), 60*1000);
 </script>
 </body>
