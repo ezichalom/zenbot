@@ -31,7 +31,8 @@ def normaliza(texto):
 # ─────────────────────────── LIXO (sempre descarta) ───────────────────────────
 LIXO = [
     # pulseira/bracelete de terceiros ou genérico
-    "互換", "汎用", "社外品", "非純正", "非 純正", "純正ではございません",
+    "互換", "汎用", "社外品", "社外製", "社外ゼンマイ", "非純正", "【対応】", "対応】",
+    "ヒルシュ", "hirsch", "モレラート", "morellato", "swatch", "スウォッチ", "非 純正", "純正ではございません",
     "対応ベルト", "にぴったり", "向け】", "向け)", "替えストラップ",
     "for omega", "for speedmaster", "for seamaster", "for cartier", "for bvlgari",
     "for grand seiko", "スタイル メッシュ",
@@ -41,7 +42,7 @@ LIXO = [
     "ルーペ", "loupe", "研磨機", "什器", "スノードーム", "snow globe", "snowglobe",
     # livro / revista / catálogo
     "冊子", "カタログ", "catalog", "マスターブック", "ブック", "book",
-    "単行本", "文庫本", "書籍", "雑誌", "magazine", "mook", "写真集",
+    "記念誌", "社史", "単行本", "文庫本", "書籍", "雑誌", "magazine", "mook", "写真集",
     "ムック", "読本", "ガイドブック", "洋書", "作品集", "豪華本", "図録", "アートブック",
     "同人誌", "ブランディング", "講義録",
     # serviço (conserto/revisão oferecido)
@@ -56,6 +57,8 @@ LIXO = [
     "beanie", "tシャツ", "shirt", "パーカー", "ワッペン",
     "アロマ", "キャンドル", "candle", "エコバッグ", "トートバッグ", "バッグ", "bag",
     "ボールペン", "万年筆", "ペンケース", "fountain pen", "ballpoint",
+    # relógio de parede / mesa com a marca
+    "掛け時計", "掛時計", "置き時計", "置時計", "目覚まし時計", "壁掛け時計", "wall clock",
     # relógio genérico/homenagem que aparece na busca pela marca
     "オマージュ", "homage", "ファンに人気",
     # outros produtos da marca
@@ -85,6 +88,7 @@ PECA = [
     "パイプセット", "バネ棒", "ばね棒", "spring bar", "end piece", "エンドピース",
     "クラスプ取付", "バックル接続", "ベルト接続",
     # caixa / papéis / etiquetas sem relógio
+    "他用", "等用",
     "空箱", "箱のみ", "box only", "保証書のみ", "カードケース", "取扱説明書と",
     "タグのみ", "プライスタグ", "商品タグ", "タッグ", "ギャランティのみ",
     "保証書ケース", "ケースセット", "説明書&", "説明書＆", "説明書のみ",
@@ -118,7 +122,7 @@ SOFT = [
 # Ambíguas — caixa/papéis/etiqueta: viram PEÇA só sem sinal de MOVIMENTO (_MOV).
 # (uma referência no título não basta: "3511.50 ギャランティカード" é só o cartão)
 SOFT_PAPEL = [
-    "ボックス", "box", "箱", "時計ケース", "ジュエリーケース", "大型ケース", "ケースセット",
+    "ボックス", "box", "箱", "時計ケース", "ウオッチケース", "ウォッチケース", "本用", "ジュエリーケース", "大型ケース", "ケースセット",
     "説明書", "保証書", "ギャランティ", "guarantee", "warranty",
 ]
 
@@ -126,7 +130,7 @@ SOFT_PAPEL = [
 _MOV = re.compile(
     r"自動巻|手巻|クォーツ|クオーツ|quartz|automatic|オートマチック|電池式"
     r"|\bqz\b|\bat\b|at/|\bcal\.?\s?\d|キャリバー"
-    r"|稼働|稼動|動作品|動作確認|不動|ジャンク|電池交換|オーバーホール済|新品仕上"
+    r"|稼働|稼動|実働|動作品|動作確認|不動|ジャンク|電池交換|オーバーホール済|新品仕上"
     r"|メンズ腕時計|メンズウォッチ|ボーイズ|ユニセックス"
     r"|(?:黒|白|青|緑|ブラック|シルバー|ホワイト|ブルー|グレー|ゴールド|アイボリー|グリーン"
     r"|シャンパン|シェル|ネイビー|ピンク|レッド|赤|ブラウン)文字盤"
@@ -149,6 +153,22 @@ _MARCAS = ["ロレックス", "rolex", "オメガ", "omega", "ロンジン", "lo
            "セイコー", "seiko", "パネライ", "panerai", "ブライトリング", "breitling",
            "チューダー", "tudor", "ジャガー", "jaeger", "シチズン", "citizen",
            "ゼニス", "zenith", "ウブロ", "hublot", "ハミルトン", "hamilton", "レマニア"]
+
+
+# Peça "dura": vendida sozinha mesmo com referência/calibre no título
+# ("6145-8000 竜頭", "社外ゼンマイ 5722A", "4420-9000 風防", "45GS シースルー裏蓋").
+# Só é relógio se o título descreve o relógio inteiro (_INTEIRO) ou traz a
+# referência do modelo (SBGX005, 3510.50...). "風防傷"/"竜頭交換済" = estado do relógio.
+PECA_DURA = ["ゼンマイ", "竜頭", "龍頭", "リューズ", "風防", "裏蓋", "プッシャー", "ムーブメントカバー"]
+_ESTADO_PECA = re.compile(r"(?:ゼンマイ|竜頭|龍頭|リューズ|風防|裏蓋|プッシャー)\s?(?:に|の)?\s?"
+                          r"(?:小傷|傷|キズ|スレ|交換|欠け|割れ|曇り|くもり|研磨|磨き|新品交換)")
+_INTEIRO = re.compile(
+    r"自動巻|手巻|クォーツ|クオーツ|quartz|automatic|オートマチック|電池式|\bqz\b"
+    r"|稼働|稼動|実働|動作品|動作確認|不動|ジャンク|電池交換|オーバーホール済|新品仕上"
+    r"|メンズ腕時計|メンズウォッチ|ボーイズ|ユニセックス"
+    r"|(?<![a-z0-9])sbg[a-z]\d{3}|(?<!\d)\d{4}\.\d{2}(?!\d)|(?<!\d)\d{3}\.\d{2}\.\d{2}"
+)
+_PARTES_FORNECIDAS = re.compile(r"(?:予備)?(?:パーツ|部品)(?:付|あり|つき)")
 
 
 def _n_marcas(t):
@@ -178,12 +198,17 @@ def classificar(titulo):
     for w in PULSEIRA_AVULSA:
         if w in t:
             return ("peca", w) if "純正" in t else ("lixo", w)
+    tp = _PARTES_FORNECIDAS.sub("", t)        # "予備パーツ付" = relógio com peças extras
     for w in PECA:
-        if w in t:
+        if w in tp:
             return "peca", w
     m = PECA_RE.search(t)
     if m:
         return "peca", m.group(0)
+    td = _ESTADO_PECA.sub("", t)
+    for w in PECA_DURA:
+        if w in td and not _INTEIRO.search(t):
+            return "peca", w
     if not _MOV.search(t):
         for w in SOFT_PAPEL:
             if w in t:

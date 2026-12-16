@@ -284,6 +284,7 @@
     <select class="sel" id="fStatus" aria-label="Classificação">
       <option value="all">Classificação</option>
       <option value="PRIORIDADE">Prioridade</option>
+      <option value="ACOMPANHAR">Acompanhar (leilão)</option>
       <option value="ANALISAR">Analisar</option>
       <option value="JUNK">Com defeito</option>
     </select>
@@ -584,6 +585,7 @@ function cartao(d){
   const chips = [];
   if (ehPeca(d)) chips.push(`<span class="chip">🔧 Peça / original</span>`);
   if (d.status==="PRIORIDADE") chips.push(`<span class="chip good">▲ Prioridade</span>`);
+  if (d.status==="ACOMPANHAR") chips.push(`<span class="chip" title="Leilão com lance inicial bem abaixo do teto: o preço final ainda vai subir">👀 Acompanhar</span>`);
   if (d.status==="JUNK") chips.push(`<span class="chip crit">⚠ Com defeito</span>`);
   if (vm!=null && vm <= -0.05) chips.push(`<span class="chip good">${pct(-vm)} abaixo da mediana</span>`);
   else if (vm!=null && vm >= 0.1) chips.push(`<span class="chip">${pct(vm)} acima da mediana</span>`);
@@ -611,6 +613,7 @@ function cartao(d){
     </div>
     <div class="acts">
       <button class="${on?"on":""}" data-salvar="${esc(d.uid)}" aria-pressed="${on}">${on?"★ Salvo":"☆ Salvar"}</button>
+      <button data-lixo="${esc(d.uid)}" title="Não é o que eu procuro: some do painel e ajuda a afinar o filtro">👎 Lixo</button>
       <a href="${esc(d.url)}" target="_blank" rel="noopener">Abrir ↗</a>
     </div>
   </article>`;
@@ -620,6 +623,15 @@ function ligarCartoes(root){
   root.querySelectorAll("[data-salvar]").forEach(b => b.onclick = () => {
     const id = b.dataset.salvar; salvos.has(id) ? salvos.delete(id) : salvos.add(id);
     LS.set("radar_salvos_v1", [...salvos]); renderSeg(); renderFeed(false); renderRail();
+  });
+  root.querySelectorAll("[data-lixo]").forEach(b => b.onclick = async () => {
+    const id = b.dataset.lixo; b.disabled = true; b.textContent = "…";
+    try {
+      const r = await fetch("lixo", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({uid:id})});
+      if (!r.ok && r.status !== 404) throw new Error(r.status);
+      TODOS = TODOS.filter(d => d.uid !== id); D = D.filter(d => d.uid !== id); PECAS = PECAS.filter(d => d.uid !== id);
+      renderSeg(); renderFeed(false); renderRail(); renderTiles();
+    } catch (e) { b.disabled = false; b.textContent = "Falhou, toque de novo"; }
   });
   root.querySelectorAll(".ph[data-uid]").forEach(b => b.onclick = () => abrirLB(TODOS.find(d=>d.uid===b.dataset.uid)));
 }
@@ -635,7 +647,8 @@ function renderRail(){
 // ───────────────────────── filtros + feed ─────────────────────────
 function renderSeg(){
   const opts = [["all","Todas"], ...MARCAS.filter(m=>D.some(d=>d.marca===m)).map(m=>[m,m]),
-                ["__pecas__","Peças"], ["__salvos__","Salvos"]];
+                ...(PECAS.length ? [["__pecas__","Peças"]] : []), ["__salvos__","Salvos"]];
+  if (estado.marca==="__pecas__" && !PECAS.length) estado.marca = "all";
   const el = document.getElementById("seg");
   el.innerHTML = opts.map(([v,l]) => {
     const n = v==="all"?D.length : v==="__pecas__"?PECAS.length : v==="__salvos__"? [...salvos].filter(id=>TODOS.some(d=>d.uid===id)).length : D.filter(d=>d.marca===v).length;

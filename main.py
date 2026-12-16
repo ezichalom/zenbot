@@ -78,9 +78,35 @@ _hb_stats = {"ok": 0, "novos": 0, "erros": 0, "last": 0.0, "alerted_down": False
 
 bot = Bot(token=TOKEN)
 
+# Botão "👎 Lixo" nos alertas: o anúncio que está sendo enviado fica aqui
+# (contextvar), e safe_photo/safe_message anexam o botão sozinhos.
+import contextvars, hashlib
+_ALERTA_UID = contextvars.ContextVar("alerta_uid", default=None)
+
+
+def _teclado_lixo(uid):
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    h = hashlib.sha1(uid.encode()).hexdigest()[:12]
+    try:
+        cursor.execute("INSERT OR IGNORE INTO botoes (h, uid) VALUES (?, ?)", (h, uid))
+        conn.commit()
+    except Exception:
+        return None
+    return InlineKeyboardMarkup([[InlineKeyboardButton("👎 Lixo", callback_data=f"lx:{h}")]])
+
+
+def _com_botao(kwargs):
+    uid = _ALERTA_UID.get()
+    if uid and "reply_markup" not in kwargs:
+        kb = _teclado_lixo(uid)
+        if kb:
+            kwargs["reply_markup"] = kb
+    return kwargs
+
 
 async def safe_message(**kwargs):
     """Envia mensagem tratando flood control (espera e reenvia)."""
+    kwargs = _com_botao(kwargs)
     for _ in range(3):
         try:
             return await bot.send_message(**kwargs)
@@ -113,6 +139,7 @@ async def safe_photo(**kwargs):
     """Envia foto tratando flood control; se o Telegram não conseguir buscar a
     URL, baixa a imagem aqui e manda os bytes. Se ainda falhar, o chamador
     cai pra texto."""
+    kwargs = _com_botao(kwargs)
     for _ in range(3):
         try:
             return await bot.send_photo(**kwargs)
@@ -190,6 +217,11 @@ cursor.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
 # alertado: 1 = foi pro Telegram, 0 = só painel (semente silenciosa / peça sem
 # grupo), NULL = anterior a essa coluna. titulo_orig: título original em japonês.
 # preco_ant_jpy: preço antes da última queda (o alerta de queda também atualiza o painel).
+cursor.execute("CREATE TABLE IF NOT EXISTS botoes (h TEXT PRIMARY KEY, uid TEXT)")
+cursor.execute("""CREATE TABLE IF NOT EXISTS feedback (
+    uid TEXT PRIMARY KEY, marca TEXT, titulo TEXT, titulo_orig TEXT, url TEXT,
+    preco_brl INTEGER, status TEXT, quem TEXT, origem TEXT, ts TEXT)""")
+conn.commit()
 for _col, _tipo in (("linha", "TEXT"), ("teto_brl", "INTEGER"), ("fim", "TEXT"), ("categoria", "TEXT"),
                     ("alertado", "INTEGER"), ("titulo_orig", "TEXT"), ("preco_ant_jpy", "INTEGER")):
     try:
@@ -360,6 +392,89 @@ def _dt(txt):
         return None
 
 
+def marcar_lixo(uid, quem, origem):
+    """👎 Lixo: guarda o anúncio em 'feedback' (para afinar os filtros) e tira
+    do painel e do monitor de leilões. Continua 'visto', então não volta."""
+    row = cursor.execute("""SELECT marca, titulo, titulo_orig, url, preco_brl, status
+                            FROM oportunidades WHERE uid=?""", (uid,)).fetchone()
+    if row is None:
+        a = cursor.execute("SELECT title, link, price FROM auctions WHERE id=?", (uid,)).fetchone()
+        row = (None, a[0], a[0], a[1], int(a[2] * JPY_TO_BRL) if a[2] else None, None) if a else \
+              (None, None, None, None, None, None)
+    cursor.execute("""INSERT OR REPLACE INTO feedback
+        (uid, marca, titulo, titulo_orig, url, preco_brl, status, quem, origem, ts)
+        VALUES (?,?,?,?,?,?,?,?,?,?)""",
+        (uid, *row, quem, origem, datetime.now(timezone.utc).isoformat()))
+    cursor.execute("DELETE FROM oportunidades WHERE uid=?", (uid,))
+    cursor.execute("DELETE FROM auctions WHERE id=?", (uid,))
+    conn.commit()
+    log.info("👎 Lixo (%s, %s): %s — %s", origem, quem, uid, (row[2] or row[1] or "")[:60])
+
+
+async def escutar_botoes():
+    """Recebe os toques no botão 👎 Lixo do Telegram (long polling)."""
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    offset = int(meta_get("tg_offset") or 0) or None
+    webhook_limpo = False
+    while True:
+        try:
+            ups = await bot.get_updates(offset=offset, timeout=25, read_timeout=40,
+                                        allowed_updates=["callback_query"])
+        except Exception as e:
+            txt = str(e).lower()
+            if "webhook" in txt and not webhook_limpo:
+                await bot.delete_webhook()
+                webhook_limpo = True
+                continue
+            log.warning("Botões: falha no get_updates (%s); tento de novo em 30s.", e)
+            await asyncio.sleep(30)
+            continue
+        for u in ups:
+            offset = u.update_id + 1
+            meta_set("tg_offset", str(offset))
+            q = u.callback_query
+            if not q or not (q.data or "").startswith("lx:"):
+                continue
+            try:
+                if q.data == "lx:ok":
+                    await q.answer("Já marcado como lixo.")
+                    continue
+                r = cursor.execute("SELECT uid FROM botoes WHERE h=?", (q.data[3:],)).fetchone()
+                if not r:
+                    await q.answer("Não achei esse anúncio.")
+                    continue
+                quem = (q.from_user.first_name if q.from_user else None) or "Telegram"
+                marcar_lixo(r[0], quem, "telegram")
+                await q.answer("Anotado como lixo. Saiu do painel.")
+                await q.edit_message_reply_markup(InlineKeyboardMarkup(
+                    [[InlineKeyboardButton(f"🗑 Lixo — {quem}", callback_data="lx:ok")]]))
+            except Exception as e:
+                log.warning("Botões: falha ao tratar toque (%s).", e)
+
+
+def ajustes_1612():
+    """Uma vez: leilão PRIORIDADE por lance inicial vira ACOMPANHAR; peças
+    desligadas saem do painel; reclassifica relógios com o filtro novo."""
+    if meta_get("ajustes_1612"):
+        return
+    cursor.execute("""UPDATE oportunidades SET status='ACOMPANHAR' WHERE tipo='Leilão'
+                      AND status='PRIORIDADE' AND teto_brl > 0 AND preco_brl < ? * teto_brl""",
+                   (LANCE_BAIXO_PCT,))
+    n_ac = cursor.rowcount
+    n_pc = 0
+    if not PECAS_ATIVO:
+        cursor.execute("DELETE FROM oportunidades WHERE categoria='peca'")
+        n_pc = cursor.rowcount
+    cursor.execute("SELECT uid, COALESCE(titulo_orig, titulo) FROM oportunidades")
+    fora = [u for u, t in cursor.fetchall() if classificar(t)[0] != "relogio"]
+    cursor.executemany("DELETE FROM oportunidades WHERE uid=?", [(u,) for u in fora])
+    cursor.executemany("DELETE FROM auctions WHERE id=?", [(u,) for u in fora])
+    conn.commit()
+    meta_set("ajustes_1612", "1")
+    log.info("Ajustes 16/12: %s leilões → ACOMPANHAR, %s peças e %s não-relógios fora do painel.",
+             n_ac, n_pc, len(fora))
+
+
 def limpar_antigos(compactar=False):
     """Apaga do painel o que já ficou velho e os leilões que já acabaram.
     O 'seen' (anúncios já vistos) NÃO é apagado: assim nada volta a alertar."""
@@ -517,6 +632,7 @@ BRAND_MAX_PRICE_BRL = {
 }
 BRAND_MAX_PRICE = {b: int(v / JPY_TO_BRL) for b, v in BRAND_MAX_PRICE_BRL.items()}
 
+LANCE_BAIXO_PCT = float(os.getenv("LANCE_BAIXO_PCT", "0.4"))  # leilão com lance < 40% do teto = ACOMPANHAR
 GOOD_DEAL_THRESHOLD = 0.20   # 20% abaixo da média histórica
 
 KEYWORDS = [
@@ -541,6 +657,9 @@ GS_ATIVO      = True
 OMEGA_ATIVO   = True
 CARTIER_ATIVO = True    # 09/12: só Roadster (ver cartier.CARTIER_LINHAS_ATIVAS)
 JLC_ATIVO     = True
+# 16/12/2026: peças desligadas a pedido do Ezi (elo, pulseira, coroa, caixa,
+# papéis são descartados). True volta a mandar pra aba Peças / CHAT_ID_PECAS.
+PECAS_ATIVO   = False
 
 # Keywords que já rodavam antes da "semente por keyword" existir: não
 # precisam de varredura silenciosa (ver marcar_keywords_existentes).
@@ -792,7 +911,7 @@ async def send_new_item(product, keyword):
 async def send_cartier_item(product, ct_data):
     """Alerta de Cartier (Panthère / Chronoscaph 21). Vai pro grupo."""
     price = product["price"]
-    etiqueta = {"PRIORIDADE": "🔥 PRIORIDADE", "ANALISAR": "🔎 ANALISAR",
+    etiqueta = {"PRIORIDADE": "🔥 PRIORIDADE", "ACOMPANHAR": "👀 ACOMPANHAR (lance inicial)", "ANALISAR": "🔎 ANALISAR",
                 "JUNK": "⚠️ JUNK/DEFEITO"}.get(ct_data["classificacao"], ct_data["classificacao"])
     tipo = "Leilão" if product.get("bids") is not None else "Preço fixo"
     auction_info = ""
@@ -827,7 +946,7 @@ async def send_cartier_item(product, ct_data):
 async def send_jlc_item(product, jl_data):
     """Alerta de Jaeger-LeCoultre (Club / Memovox). Vai pro grupo."""
     price = product["price"]
-    etiqueta = {"PRIORIDADE": "🔥 PRIORIDADE", "ANALISAR": "🔎 ANALISAR",
+    etiqueta = {"PRIORIDADE": "🔥 PRIORIDADE", "ACOMPANHAR": "👀 ACOMPANHAR (lance inicial)", "ANALISAR": "🔎 ANALISAR",
                 "JUNK": "⚠️ JUNK/DEFEITO"}.get(jl_data["classificacao"], jl_data["classificacao"])
     tipo = "Leilão" if product.get("bids") is not None else "Preço fixo"
     auction_info = ""
@@ -864,7 +983,7 @@ async def send_omega_item(product, om_data):
     """Alerta de Omega com classificação, linha e referência. Vai pro grupo."""
     price = product["price"]
     etiqueta = {
-        "PRIORIDADE": "🔥 PRIORIDADE",
+        "PRIORIDADE": "🔥 PRIORIDADE", "ACOMPANHAR": "👀 ACOMPANHAR (lance inicial)",
         "ANALISAR":   "🔎 ANALISAR",
         "JUNK":       "⚠️ JUNK/DEFEITO",
     }.get(om_data["classificacao"], om_data["classificacao"])
@@ -915,7 +1034,7 @@ async def send_gs_item(product, gs_data):
 
     # Emoji e etiqueta por classificação
     etiqueta = {
-        "PRIORIDADE": "🔥 PRIORIDADE",
+        "PRIORIDADE": "🔥 PRIORIDADE", "ACOMPANHAR": "👀 ACOMPANHAR (lance inicial)",
         "ANALISAR":   "🔎 ANALISAR",
         "JUNK":       "⚠️ JUNK (revisar)",
     }.get(gs_data["classificacao"], gs_data["classificacao"])
@@ -999,7 +1118,11 @@ async def send_auction_ending(item_row, hours_left):
         f"🔗 {link}\n"
         f"\n━━━━━━━━━━\n"   # separador entre anúncios
     )
-    await safe_message(chat_id=CHAT_ID, text=msg)
+    _tk = _ALERTA_UID.set(id_)
+    try:
+        await safe_message(chat_id=CHAT_ID, text=msg)
+    finally:
+        _ALERTA_UID.reset(_tk)
 
 # ─────────────────────────────────────────────
 # BUSCA VIA API STREAM (substitui mercari() e yahoo())
@@ -1092,6 +1215,11 @@ async def send_peca_item(product, marca, linha):
 
 async def processar_peca(p, k, uid, source, silencioso=False):
     """Peça/original: painel (aba própria) + grupo de peças, se configurado."""
+    if not PECAS_ATIVO:
+        if p.get("bids") is not None:
+            remove_auction(uid)
+        _hb_stats["pecas"] = _hb_stats.get("pecas", 0) + 1
+        return False
     marca, linha = marca_peca(p["title"])
     if not marca:
         return False
@@ -1190,7 +1318,11 @@ async def processar_produto(p, k, silencioso=False):
         prev = get_sku_price(uid)
         if prev is not None and p["price"] < prev:
             if not silencioso:
-                await send_price_drop(p, prev)
+                _tk = _ALERTA_UID.set(uid)
+                try:
+                    await send_price_drop(p, prev)
+                finally:
+                    _ALERTA_UID.reset(_tk)
                 await asyncio.sleep(1)
             set_sku_price(uid, p["price"])
             save_price_history(k, p["price"], source)
@@ -1219,6 +1351,15 @@ async def processar_produto(p, k, silencioso=False):
         save_auction(uid, p["title"], p["price"],
                      p["auctionEndTime"].isoformat(), build_link(p))
 
+    # Leilão começa em ¥1: lance bem abaixo do teto no começo não diz nada
+    # sobre o preço final → ACOMPANHAR em vez de PRIORIDADE (16/12).
+    _dados = gs_data or om_data or ct_data or jl_data
+    if _is_auction and _dados and _dados.get("classificacao") == "PRIORIDADE":
+        _mc = "Grand Seiko" if is_gs else "Omega" if is_om else "Cartier" if is_ct else "Jaeger-LeCoultre"
+        _teto = teto_de(_mc, _dados.get("ref"), _dados.get("linha") or _mc)
+        if _teto and p["price"] * JPY_TO_BRL < LANCE_BAIXO_PCT * _teto:
+            _dados["classificacao"] = "ACOMPANHAR"
+
     if is_gs:
         _marca, _ref, _status, _venda = "Grand Seiko", gs_data.get("ref"), gs_data.get("classificacao"), gs_data.get("sell_range")
         _linha = "Grand Seiko"
@@ -1243,7 +1384,11 @@ async def processar_produto(p, k, silencioso=False):
     if silencioso:
         envio.close()   # não envia (evita o aviso "coroutine never awaited")
     else:
-        await envio
+        _tk = _ALERTA_UID.set(uid)
+        try:
+            await envio
+        finally:
+            _ALERTA_UID.reset(_tk)
 
     # Salva a oportunidade pra landing page (buffer circular).
     try:
@@ -1547,6 +1692,26 @@ async def start_web_server():
                             content_type="application/json")
     app.router.add_get("/config.json", config_json)
 
+    async def lixo_post(request):
+        """👎 Lixo pelo painel: {"uid": "..."}"""
+        try:
+            uid = str((await request.json()).get("uid", ""))[:120]
+        except Exception:
+            uid = ""
+        if not uid or not cursor.execute("SELECT 1 FROM oportunidades WHERE uid=?", (uid,)).fetchone():
+            return web.json_response({"ok": False}, status=404)
+        marcar_lixo(uid, "painel", "painel")
+        return web.json_response({"ok": True})
+    app.router.add_post("/lixo", lixo_post)
+
+    async def feedback_json(request):
+        """Anúncios marcados como 👎 Lixo (mais novos primeiro) — base pra afinar o filtro."""
+        cols = ["uid", "marca", "titulo", "titulo_orig", "url", "preco_brl", "status", "quem", "origem", "ts"]
+        rows = cursor.execute(f"SELECT {','.join(cols)} FROM feedback ORDER BY ts DESC LIMIT 500").fetchall()
+        return web.Response(text=_json.dumps([dict(zip(cols, r)) for r in rows], ensure_ascii=False),
+                            content_type="application/json", headers={"Cache-Control": "no-store"})
+    app.router.add_get("/feedback.json", feedback_json)
+
     async def amostra(request):
         """TEMPORÁRIO (diagnóstico de anúncio vendido): campos brutos que a API
         devolve. /amostra?q=omega+speedmaster&n=3"""
@@ -1601,6 +1766,7 @@ async def main():
         marcar_keywords_existentes()
         limpar_lixo_painel()
         preencher_campos_painel()
+        ajustes_1612()
         limpar_antigos(compactar=True)
     except Exception as e:
         log.warning("Painel: falha ao arrumar oportunidades antigas: %s", e)
@@ -1611,6 +1777,7 @@ async def main():
         search_loop(),
         auction_monitor_loop(),
         watchlist_loop(),
+        escutar_botoes(),
     )
 
 asyncio.run(main())
