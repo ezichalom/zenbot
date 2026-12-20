@@ -634,8 +634,8 @@ def preencher_campos_painel():
 BRAND_MAX_PRICE_BRL = {
     # "tag heuer":   3_950,   # DESATIVADO
     # "タグホイヤー": 3_950,   # DESATIVADO
-    "bvlgari":     4_000,
-    "ブルガリ":    4_000,
+    "bvlgari":     4_200,   # 20/12/2026: era 4_000
+    "ブルガリ":    4_200,
     "omega":       8_000,
     "オメガ":      8_000,
     "speedmaster": 8_000,
