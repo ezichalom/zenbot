@@ -61,7 +61,8 @@ CHAT_ID_PECAS = os.getenv("CHAT_ID_PECAS")
 
 def _destino_bvlgari(title):
     """AL38 ou AC38 no título → privado. Qualquer outro Bvlgari → grupo."""
-    t = (title or "").lower()
+    # NFKC + junta "AL 38 A" / "AL-38" / "ＡＬ３８" → "al38" (antes esses iam pro grupo).
+    t = re.sub(r"(?<![a-z0-9])(al|ac)[\s\-]*(38)", r"\1\2", normaliza(title))
     if "al38" in t or "ac38" in t:
         return CHAT_ID_PRIVADO
     return CHAT_ID
@@ -655,9 +656,23 @@ KEYWORDS = [
     # 15/12/2026: SD38S (Diagono Scuba) com busca própria — antes só aparecia
     # se viesse no meio da busca ampla. Teto = o do Bvlgari (BRAND_MAX_PRICE_BRL). Vai pro grupo.
     "bvlgari sd38s","ブルガリ sd38s","ブルガリ ディアゴノ スクーバ",
+    # 20/12/2026: AL38 / AC38 com busca própria. Nas buscas amplas eles ficavam
+    # soterrados por AL32/AL29/peças (50 por página, ordem por relevância) e
+    # passavam batido — ex.: BookOff "AL 38 A 自動巻" (e1247945857).
+    # "アルミニウム 自動巻" pega título com ref escrita com espaço/sem ref (AL38 é automático).
+    "bvlgari al38","ブルガリ al38","ブルガリ アルミニウム 自動巻",
+    "bvlgari ac38","ブルガリ ac38","ブルガリ アルミニウム クロノ",
     # Omega — DESATIVADO a pedido do Ezi (remova os # para reativar)
     # "omega","オメガ","speedmaster","3513",
 ]
+
+# Buscas que alertam no Telegram JÁ na 1ª passada (sem "semente" silenciosa
+# só pro painel). Pra modelos-alvo com pouco volume, o que já está à venda
+# também é oportunidade — o filtro de preço/ref continua valendo.
+KW_SEM_SEMENTE = {
+    "bvlgari al38","ブルガリ al38","ブルガリ アルミニウム 自動巻",
+    "bvlgari ac38","ブルガリ ac38","ブルガリ アルミニウム クロノ",
+}
 
 # Categorias com módulo próprio. Liga/desliga aqui.
 # 07/12/2026: Grand Seiko religado, Cartier pausado, Jaeger-LeCoultre novo.
@@ -1491,7 +1506,7 @@ async def search_loop():
                 if not products:
                     break   # acabaram os resultados desta keyword
 
-                kw_nova = meta_get("kw:" + k) is None
+                kw_nova = meta_get("kw:" + k) is None and k not in KW_SEM_SEMENTE
                 silencioso = (semente and pg > 1) or kw_nova
                 for p in products:
                     try:
@@ -1504,7 +1519,8 @@ async def search_loop():
                 await asyncio.sleep(5)       # respiro entre requisições
             if kw_ok and meta_get("kw:" + k) is None:
                 meta_set("kw:" + k, datetime.now(timezone.utc).isoformat())
-                kws_semeadas.append(k)
+                if k not in KW_SEM_SEMENTE:   # essas alertaram normalmente
+                    kws_semeadas.append(k)
 
         if semente:
             meta_set("deep_seeded", datetime.now(timezone.utc).isoformat())
