@@ -372,6 +372,9 @@ def listar_oportunidades():
     out = []
     for row in cursor.fetchall():
         d = dict(zip(cols, row))
+        # Linha Cartier pausada fica no banco, mas não aparece no painel.
+        if d["marca"] == "Cartier" and d["linha"] and d["linha"] not in ct.CARTIER_LINHAS_ATIVAS:
+            continue
         d["loja"] = d["uid"].split(":", 1)[0]
         d["lance_brl"] = int(d["lance_jpy"] * JPY_TO_BRL) if d["lance_jpy"] else None
         d["preco_ant_brl"] = int(d["preco_ant_jpy"] * JPY_TO_BRL) if d["preco_ant_jpy"] else None
@@ -661,7 +664,7 @@ KEYWORDS = [
 # 09/12/2026: Cartier volta só com Roadster (até R$ 13.000).
 GS_ATIVO      = True
 OMEGA_ATIVO   = True
-CARTIER_ATIVO = True    # 09/12: só Roadster (ver cartier.CARTIER_LINHAS_ATIVAS)
+CARTIER_ATIVO = True    # linhas ligadas: ver cartier.CARTIER_LINHAS_ATIVAS
 JLC_ATIVO     = True
 # 16/12/2026: Tag Heuer S/el Senna (até R$ 6.000) e Cartier Tank/Ronde/Panthère.
 TAG_ATIVO     = True
@@ -1622,6 +1625,8 @@ async def auction_monitor_loop():
             id_, title, price, end_time_str, link, alerted24, alerted1 = row
 
             if not end_time_str:
+                continue
+            if ct.linha_pausada(title):   # linha desligada: não avisa "encerrando"
                 continue
 
             try:

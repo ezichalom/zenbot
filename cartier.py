@@ -4,7 +4,7 @@ cartier.py — Categoria Cartier (arbitragem Japão → Brasil)
 Linhas (liga/desliga em CARTIER_LINHAS_ATIVAS):
   • Roadster                 — teto R$ 13.000   ← ativa (09/12/2026)
   • Panthère de Cartier      — teto R$ 8.400    ← ativa (16/12/2026)
-  • Tank (Must, Solo...)     — teto R$ 11.800   ← ativa (16/12/2026)
+  • Tank (Must, Solo...)     — teto R$ 11.800   (pausada em 20/12/2026)
   • Ronde (Solo, Must...)    — teto R$ 9.200    ← ativa (16/12/2026)
   • Chronoscaph 21 (Must 21) — teto R$ 6.000    (pausada)
 
@@ -36,7 +36,8 @@ ROADSTER_MAX_BRL = 13_000
 
 # 09/12/2026: Ezi pediu Cartier só Roadster, até R$ 13.000.
 # 16/12/2026: + Panthère, Tank e Ronde (teto 30% abaixo do Japão).
-CARTIER_LINHAS_ATIVAS = {"Roadster", "Panthère", "Tank", "Ronde"}
+# 20/12/2026: Tank pausado a pedido do Ezi (pra religar, ponha "Tank" de volta).
+CARTIER_LINHAS_ATIVAS = {"Roadster", "Panthère", "Ronde"}
 _TETOS = {"Roadster": ROADSTER_MAX_BRL, "Panthère": PANTHERE_MAX_BRL,
           "Tank": TANK_MAX_BRL, "Ronde": RONDE_MAX_BRL,
           "Chronoscaph 21": CHRONOSCAPH_MAX_BRL}
@@ -91,6 +92,22 @@ def _brl(price_jpy):
 def is_cartier(title):
     t = title.lower()
     return "cartier" in t or "カルティエ" in t
+
+
+def linha_pausada(title):
+    """True se o título é de uma linha Cartier desligada (mesma ordem do
+    cartier_evaluate). Usado pra calar avisos de leilões já salvos."""
+    t = normaliza(title or "")
+    if not is_cartier(t):
+        return False
+    if any(x in t for x in ROADSTER_TERMS):   linha = "Roadster"
+    elif any(x in t for x in PANTHERE_TERMS): linha = "Panthère"
+    elif TANK_RE.search(t):                   linha = "Tank"
+    elif RONDE_RE.search(t):                  linha = "Ronde"
+    elif any(x in t for x in CHRONO_TERMS):   linha = "Chronoscaph 21"
+    else:
+        return False
+    return linha not in CARTIER_LINHAS_ATIVAS
 
 
 def cartier_evaluate(title, price_jpy, description="", is_auction=False):
