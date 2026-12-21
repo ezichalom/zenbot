@@ -533,6 +533,7 @@ _LINHAS = [
     ("Cartier", ("tank", "タンク"),                                      "Tank"),
     ("Cartier", ("ronde", "ロンド"),                                     "Ronde"),
     ("Tag Heuer", ("senna", "セナ", "cg11"),                             "S/el Senna"),
+    ("Tag Heuer", ("aquaracer", "aqua racer", "アクアレーサー"),        "Aquaracer"),
     ("Bvlgari", ("aluminium", "alumínio", "aluminio", "アルミニウム",
                  "al38", "al44", "ac38"),                               "Aluminium"),
     ("Bvlgari", ("diagono", "ディアゴノ", "scuba", "スクーバ",
@@ -685,6 +686,7 @@ OMEGA_ATIVO   = True
 CARTIER_ATIVO = True    # linhas ligadas: ver cartier.CARTIER_LINHAS_ATIVAS
 JLC_ATIVO     = True
 # 16/12/2026: Tag Heuer S/el Senna (até R$ 6.000) e Cartier Tank/Ronde/Panthère.
+# 21/12/2026: Tag Heuer Aquaracer geração antiga (até R$ 4.500), sem a nova (WBP).
 TAG_ATIVO     = True
 # 16/12/2026: peças desligadas a pedido do Ezi (elo, pulseira, coroa, caixa,
 # papéis são descartados). True volta a mandar pra aba Peças / CHAT_ID_PECAS.
