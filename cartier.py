@@ -5,7 +5,7 @@ Linhas (liga/desliga em CARTIER_LINHAS_ATIVAS):
   • Roadster                 — teto R$ 13.000   ← ativa (09/12/2026)
   • Panthère de Cartier      — teto R$ 8.400    ← ativa (16/12/2026)
   • Tank (Must, Solo...)     — teto R$ 11.800   (pausada em 20/12/2026)
-  • Ronde (Solo, Must...)    — teto R$ 9.200    ← ativa (16/12/2026)
+  • Ronde (Solo, Must...)    — teto R$ 9.200    (pausada em 20/12/2026)
   • Chronoscaph 21 (Must 21) — teto R$ 6.000    (pausada)
 
 16/12/2026: análise do grupo Vintage House (WhatsApp) mostrou Tank, Ronde e
@@ -36,8 +36,8 @@ ROADSTER_MAX_BRL = 13_000
 
 # 09/12/2026: Ezi pediu Cartier só Roadster, até R$ 13.000.
 # 16/12/2026: + Panthère, Tank e Ronde (teto 30% abaixo do Japão).
-# 20/12/2026: Tank pausado a pedido do Ezi (pra religar, ponha "Tank" de volta).
-CARTIER_LINHAS_ATIVAS = {"Roadster", "Panthère", "Ronde"}
+# 20/12/2026: Tank e Ronde pausados a pedido do Ezi (pra religar, ponha o nome de volta).
+CARTIER_LINHAS_ATIVAS = {"Roadster", "Panthère"}
 _TETOS = {"Roadster": ROADSTER_MAX_BRL, "Panthère": PANTHERE_MAX_BRL,
           "Tank": TANK_MAX_BRL, "Ronde": RONDE_MAX_BRL,
           "Chronoscaph 21": CHRONOSCAPH_MAX_BRL}
