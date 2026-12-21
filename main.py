@@ -376,6 +376,9 @@ def listar_oportunidades():
         # Linha Cartier pausada fica no banco, mas não aparece no painel.
         if d["marca"] == "Cartier" and d["linha"] and d["linha"] not in ct.CARTIER_LINHAS_ATIVAS:
             continue
+        # Grand Seiko desligado: some do painel (fica no banco, volta se religar).
+        if d["marca"] == "Grand Seiko" and not GS_ATIVO:
+            continue
         d["loja"] = d["uid"].split(":", 1)[0]
         d["lance_brl"] = int(d["lance_jpy"] * JPY_TO_BRL) if d["lance_jpy"] else None
         d["preco_ant_brl"] = int(d["preco_ant_jpy"] * JPY_TO_BRL) if d["preco_ant_jpy"] else None
@@ -677,7 +680,7 @@ KW_SEM_SEMENTE = {
 # Categorias com módulo próprio. Liga/desliga aqui.
 # 07/12/2026: Grand Seiko religado, Cartier pausado, Jaeger-LeCoultre novo.
 # 09/12/2026: Cartier volta só com Roadster (até R$ 13.000).
-GS_ATIVO      = True
+GS_ATIVO      = False   # 20/12/2026: desligado a pedido do Ezi (True religa)
 OMEGA_ATIVO   = True
 CARTIER_ATIVO = True    # linhas ligadas: ver cartier.CARTIER_LINHAS_ATIVAS
 JLC_ATIVO     = True
@@ -1644,6 +1647,8 @@ async def auction_monitor_loop():
                 continue
             if ct.linha_pausada(title):   # linha desligada: não avisa "encerrando"
                 continue
+            if not GS_ATIVO and gs.is_grand_seiko(normaliza(title or "")):
+                continue                  # Grand Seiko desligado: idem
 
             try:
                 end_dt = datetime.fromisoformat(end_time_str)
