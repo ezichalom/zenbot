@@ -20,7 +20,7 @@
     --page:#eef0f2; --surface:#ffffff; --sunk:#f4f5f7;
     --ink:#16191d; --ink-2:#5b626b; --ink-3:#8a9199;
     --hair:#d7dce1; --grid:#e7e7e7; --axis:#c2c2c2;
-    --b-omega:#257de0; --b-cartier:#f47230; --b-bvlgari:#00b894; --b-gs:#f2a600; --b-jlc:#ee7fac;
+    --b-omega:#257de0; --b-cartier:#f47230; --b-bvlgari:#00b894; --b-gs:#f2a600; --b-jlc:#ee7fac; --b-tag:#7a5af0;
     --good:#0aac23; --good-ink:#006c10; --warn:#fbb315; --warn-ink:#8a5a00; --crit:#dc3c3d;
     --focus:#257de0;
     --ff:"Barlow",system-ui,-apple-system,"Segoe UI",sans-serif;
@@ -31,7 +31,7 @@
     --page:#0f1114; --surface:#191b1f; --sunk:#202328;
     --ink:#eceef0; --ink-2:#9aa1a9; --ink-3:#6f767e;
     --hair:#2c3036; --grid:#303030; --axis:#474747;
-    --b-omega:#338ced; --b-cartier:#e76624; --b-bvlgari:#00a888; --b-gs:#d28e05; --b-jlc:#e24d8b;
+    --b-omega:#338ced; --b-cartier:#e76624; --b-bvlgari:#00a888; --b-gs:#d28e05; --b-jlc:#e24d8b; --b-tag:#9a80ff;
     --good:#0aac23; --good-ink:#53c556; --warn:#fbb315; --warn-ink:#fbb315; --crit:#dc3c3d;
     --focus:#338ced;
   }
@@ -335,8 +335,8 @@
 <script>
 // ───────────────────────── dados ─────────────────────────
 const API = (location.protocol.startsWith("http") ? "" : "https://worker-production-6bb4.up.railway.app");
-const MARCAS = ["Omega","Cartier","Bvlgari","Grand Seiko","Jaeger-LeCoultre"];          // ordem fixa = ordem das cores
-const COR = {"Omega":"--b-omega","Cartier":"--b-cartier","Bvlgari":"--b-bvlgari","Grand Seiko":"--b-gs","Jaeger-LeCoultre":"--b-jlc"};
+const MARCAS = ["Omega","Cartier","Bvlgari","Grand Seiko","Jaeger-LeCoultre","Tag Heuer"];          // ordem fixa = ordem das cores
+const COR = {"Omega":"--b-omega","Cartier":"--b-cartier","Bvlgari":"--b-bvlgari","Grand Seiko":"--b-gs","Jaeger-LeCoultre":"--b-jlc","Tag Heuer":"--b-tag"};
 const cor = m => `var(${COR[m]||"--ink-3"})`;
 let TODOS = [], D = [], PECAS = [], CAMBIO_DIA = null, CAMBIO_BOT = 0.035, MED = {};
 const ehPeca = d => d.categoria === "peca";
@@ -410,6 +410,8 @@ async function carregar(){
       fetch(API + "/config.json", {cache:"no-store"}).then(r=>r.ok?r.json():{}).catch(()=>({})),
     ]);
     TODOS = dados; D = dados.filter(d => !ehPeca(d)); PECAS = dados.filter(ehPeca);
+    // marca nova no bot ganha aba sozinha, mesmo sem cor definida acima
+    for (const d of dados) if (d.marca && !MARCAS.includes(d.marca)) MARCAS.push(d.marca);
     if (conf.jpy_brl_bot) CAMBIO_BOT = conf.jpy_brl_bot;
   }catch(e){
     document.getElementById("feed").innerHTML =
