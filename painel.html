@@ -115,7 +115,9 @@
     backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);padding:12px 0;margin-top:18px;
     border-bottom:1px solid var(--hair)}
   .bar .wrap{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-  .seg{display:inline-flex;border:1px solid var(--hair);border-radius:9px;overflow:hidden;background:var(--surface)}
+  .seg{display:inline-flex;max-width:100%;border:1px solid var(--hair);border-radius:9px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;background:var(--surface)}
+  .seg::-webkit-scrollbar{display:none}
+  .seg button{white-space:nowrap;flex:none}
   .seg button{border:none;background:none;padding:7px 12px;font-size:14px;font-weight:500;cursor:pointer;color:var(--ink-2);
     display:flex;align-items:center;gap:6px;border-right:1px solid var(--hair)}
   .seg button:last-child{border-right:none}
@@ -224,6 +226,7 @@
     .bar .wrap{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}
     .bar .wrap::-webkit-scrollbar{display:none}
     .seg,.sel,.search,.bar .right{flex:none}
+    .seg{max-width:none}
     .search{width:170px;min-width:170px}
     .rail{grid-auto-columns:minmax(190px,62%)}
     .panel{padding:14px 12px 10px}
