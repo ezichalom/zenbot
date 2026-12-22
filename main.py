@@ -484,6 +484,22 @@ def ajustes_1612():
              n_ac, n_pc, len(fora))
 
 
+LIMPEZA_PANERAI = "2"
+
+def limpar_panerai():
+    """Tira do painel o que o filtro ATUAL da Panerai não considera relógio.
+    Roda uma vez por versão (mude LIMPEZA_PANERAI ao mexer no filtro)."""
+    if meta_get("limpeza_panerai") == LIMPEZA_PANERAI:
+        return
+    cursor.execute("SELECT uid, COALESCE(titulo_orig, titulo) FROM oportunidades WHERE marca='Panerai'")
+    fora = [(u,) for u, t in cursor.fetchall() if not pn._eh_relogio(t, normaliza(t))]
+    cursor.executemany("DELETE FROM oportunidades WHERE uid=?", fora)
+    cursor.executemany("DELETE FROM auctions WHERE id=?", fora)
+    conn.commit()
+    meta_set("limpeza_panerai", LIMPEZA_PANERAI)
+    log.info("Panerai: %s anúncios que não eram relógio saíram do painel.", len(fora))
+
+
 def limpar_antigos(compactar=False):
     """Apaga do painel o que já ficou velho e os leilões que já acabaram.
     O 'seen' (anúncios já vistos) NÃO é apagado: assim nada volta a alertar."""
@@ -1847,6 +1863,7 @@ async def main():
         limpar_lixo_painel()
         preencher_campos_painel()
         ajustes_1612()
+        limpar_panerai()
         limpar_antigos(compactar=True)
     except Exception as e:
         log.warning("Painel: falha ao arrumar oportunidades antigas: %s", e)

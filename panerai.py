@@ -44,6 +44,15 @@ JUNK = ["不動", "動作不良", "要修理", "為修理", "ジャンク", "jun
 # Preço fixo abaixo disso é suspeito de réplica: avisa, mas sem 🔥
 SUSPEITO_PCT = 0.45
 
+# Serviço, ferramenta e livro que usam o nome dos modelos
+_NAO_RELOGIO = re.compile(r"加工します|加工致します|承り|開閉器|オープナー|工具|歴史|伝説|非売品|\d\s?冊|点セット"
+                          r"|(?:ルミノール|ラジオミール|サブマーシブル|luminor|radiomir|尾錠|バックル)\s?用")
+# Fala de pulseira/fecho: só é relógio se o título também descreve o relógio
+_PULSEIRA = re.compile(r"ベルト|バンド|ストラップ|strap|尾錠|バックル|buckle")
+_RELOGIO_INTEIRO = re.compile(r"自動巻|手巻|オートマ|automatic|クォーツ|クオーツ|quartz|文字盤|ダイヤル|保証書|箱・保|メンズ時計")
+_OUTRA_MARCA = re.compile(r"casio|カシオ|seiko|セイコー|citizen|シチズン|rolex|ロレックス|omega|オメガ|invicta|インビクタ"
+                          r"|u-boat|フランク|カルティエ|orient|オリエント|hamilton|ハミルトン|diesel|ディーゼル")
+
 
 def _brl(price_jpy):
     return int((price_jpy or 0) * JPY_TO_BRL)
@@ -63,7 +72,13 @@ def _linha(t):
 def _eh_relogio(titulo, t):
     if _PARA_PANERAI.search(t) or _OPERA.search(t) or any(x in t for x in FALSO):
         return False
+    if _NAO_RELOGIO.search(t):
+        return False
     tem_ref = bool(_REF_RE.search(t))
+    if _OUTRA_MARCA.search(t) and not tem_ref:
+        return False
+    if _PULSEIRA.search(t) and not _RELOGIO_INTEIRO.search(t):
+        return False
     cat, motivo = classificar(titulo)
     if cat != "relogio":
         # "PAM00299 箱 保証書 バンド" = relógio completo; sem referência, é só a caixa
