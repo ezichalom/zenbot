@@ -36,6 +36,7 @@ import grand_seiko as gs
 import omega as om
 import cartier as ct
 import jaeger as jl
+import panerai as pn
 import tag as tg
 from acessorios import eh_acessorio, normaliza, classificar
 
@@ -539,14 +540,15 @@ _LINHAS = [
     ("Bvlgari", ("diagono", "ディアゴノ", "scuba", "スクーバ",
                  "lcv", "sd38", "sd40", "ch35", "ch40"),                 "Diagono"),
     ("Bvlgari", ("bb33", "bb38", "solotempo", "ソロテンポ"),              "Bvlgari Bvlgari"),
-] + [("Jaeger-LeCoultre", termos, nome) for termos, nome in jl._LINHAS]
+] + [("Jaeger-LeCoultre", termos, nome) for termos, nome in jl._LINHAS] \
+  + [("Panerai", termos, nome) for termos, nome in pn._LINHAS]
 
 def linha_de(marca, titulo):
     t = normaliza(titulo)
     for m, termos, nome in _LINHAS:
         if m == marca and any(x in t for x in termos):
             return nome
-    if marca == "Jaeger-LeCoultre":
+    if marca in ("Jaeger-LeCoultre", "Panerai"):
         return "Outros"
     return "Grand Seiko" if marca == "Grand Seiko" else None
 
@@ -566,6 +568,8 @@ def teto_de(marca, ref, linha):
         return jl.JLC_TETOS_BRL.get(linha, jl.JLC_MAX_COMPRA_BRL)
     if marca == "Tag Heuer":
         return tg.TAG_TETOS_BRL.get(linha, tg.TAG_MAX_COMPRA_BRL)
+    if marca == "Panerai":
+        return pn.PANERAI_TETOS_BRL.get(linha, pn.PANERAI_MAX_COMPRA_BRL)
     return None
 
 
@@ -688,6 +692,8 @@ JLC_ATIVO     = True
 # 16/12/2026: Tag Heuer S/el Senna (até R$ 6.000) e Cartier Tank/Ronde/Panthère.
 # 21/12/2026: Tag Heuer Aquaracer geração antiga (até R$ 4.500), sem a nova (WBP).
 TAG_ATIVO     = True
+# 21/12/2026: Panerai, qualquer modelo até R$ 14.000 (preço do anúncio).
+PANERAI_ATIVO = True
 # 16/12/2026: peças desligadas a pedido do Ezi (elo, pulseira, coroa, caixa,
 # papéis são descartados). True volta a mandar pra aba Peças / CHAT_ID_PECAS.
 PECAS_ATIVO   = False
@@ -701,6 +707,7 @@ if OMEGA_ATIVO:   KEYWORDS += om.OMEGA_KEYWORDS
 if CARTIER_ATIVO: KEYWORDS += ct.CARTIER_KEYWORDS
 if JLC_ATIVO:     KEYWORDS += jl.JLC_KEYWORDS
 if TAG_ATIVO:     KEYWORDS += tg.TAG_KEYWORDS
+if PANERAI_ATIVO: KEYWORDS += pn.PANERAI_KEYWORDS
 
 BAD_WORDS = [
     # (comparado por token_in: "ring" não casa mais dentro de "string" etc.)
@@ -976,7 +983,7 @@ async def send_cartier_item(product, ct_data):
 
 
 async def send_jlc_item(product, jl_data, titulo="JAEGER-LECOULTRE"):
-    """Alerta de Jaeger-LeCoultre (e Tag Heuer, mesmo formato). Vai pro grupo."""
+    """Alerta de Jaeger-LeCoultre (e Tag Heuer/Panerai, mesmo formato). Vai pro grupo."""
     price = product["price"]
     etiqueta = {"PRIORIDADE": "🔥 PRIORIDADE", "ACOMPANHAR": "👀 ACOMPANHAR (lance inicial)", "ANALISAR": "🔎 ANALISAR",
                 "JUNK": "⚠️ JUNK/DEFEITO"}.get(jl_data["classificacao"], jl_data["classificacao"])
@@ -1196,6 +1203,9 @@ def fetch_keyword(keyword, page=1):
     elif keyword in tg.TAG_KEYWORDS:
         min_p = None
         max_p = int(tg.TAG_MAX_COMPRA_BRL / tg.JPY_TO_BRL)      # ~R$6.000 em ¥
+    elif keyword in pn.PANERAI_KEYWORDS:
+        min_p = None
+        max_p = round(pn.PANERAI_MAX_COMPRA_BRL / pn.JPY_TO_BRL)   # R$14.000 = ¥400.000
     else:
         min_p = 20_000
 
@@ -1322,13 +1332,15 @@ async def processar_produto(p, k, silencioso=False):
     is_jl = jl_data is not None
     tg_data = None if (is_gs or is_om or is_ct or is_jl or not TAG_ATIVO) else tg.tag_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
     is_tg = tg_data is not None
+    pn_data = None if (is_gs or is_om or is_ct or is_jl or is_tg or not PANERAI_ATIVO) else pn.panerai_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
+    is_pn = pn_data is not None
 
     uid    = f'{p["storeName"]}:{p["sku"]}'
     source = p["storeName"].lower()
 
     # Não é relógio das marcas com módulo: pode ser PEÇA/original (vai pra
     # aba própria) ou LIXO (descarta). Relógio Bvlgari segue pro valid().
-    if not (is_gs or is_om or is_ct or is_jl or is_tg):
+    if not (is_gs or is_om or is_ct or is_jl or is_tg or is_pn):
         _cat, _ = classificar(p["title"])
         if _cat == "peca":
             if _is_auction:
@@ -1340,7 +1352,7 @@ async def processar_produto(p, k, silencioso=False):
             return False
 
     # Se não é GS/Omega/Cartier/JLC, aplica o filtro normal (Bvlgari).
-    if not is_gs and not is_om and not is_ct and not is_jl and not is_tg and not valid(p["title"], desc, p["price"], is_auction=_is_auction):
+    if not is_gs and not is_om and not is_ct and not is_jl and not is_tg and not is_pn and not valid(p["title"], desc, p["price"], is_auction=_is_auction):
         if _is_auction:
             remove_auction(uid)   # lance passou do teto: para de avisar
         return False
@@ -1390,9 +1402,9 @@ async def processar_produto(p, k, silencioso=False):
 
     # Leilão começa em ¥1: lance bem abaixo do teto no começo não diz nada
     # sobre o preço final → ACOMPANHAR em vez de PRIORIDADE (16/12).
-    _dados = gs_data or om_data or ct_data or jl_data or tg_data
+    _dados = gs_data or om_data or ct_data or jl_data or tg_data or pn_data
     if _is_auction and _dados and _dados.get("classificacao") == "PRIORIDADE":
-        _mc = "Grand Seiko" if is_gs else "Omega" if is_om else "Cartier" if is_ct else "Jaeger-LeCoultre" if is_jl else "Tag Heuer"
+        _mc = "Grand Seiko" if is_gs else "Omega" if is_om else "Cartier" if is_ct else "Jaeger-LeCoultre" if is_jl else "Tag Heuer" if is_tg else "Panerai"
         _teto = teto_de(_mc, _dados.get("ref"), _dados.get("linha") or _mc)
         if _teto and p["price"] * JPY_TO_BRL < LANCE_BAIXO_PCT * _teto:
             _dados["classificacao"] = "ACOMPANHAR"
@@ -1417,6 +1429,10 @@ async def processar_produto(p, k, silencioso=False):
         _marca, _ref, _status, _venda = "Tag Heuer", tg_data.get("ref"), tg_data.get("classificacao"), None
         _linha = tg_data.get("linha")
         envio = send_jlc_item(p, tg_data, titulo="TAG HEUER")
+    elif is_pn:
+        _marca, _ref, _status, _venda = "Panerai", pn_data.get("ref"), pn_data.get("classificacao"), None
+        _linha = pn_data.get("linha")
+        envio = send_jlc_item(p, pn_data, titulo="PANERAI")
     else:
         _marca, _ref, _status, _venda = "Bvlgari", None, "ANALISAR", None
         _linha = linha_de("Bvlgari", p["title"])
