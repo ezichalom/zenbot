@@ -2059,8 +2059,17 @@ def modelos_2512():
     meta_set("modelos_2512", "1")
 
 
+def bond41_2512():
+    """Uma vez: Bond 41mm (2531.80) com o mesmo teto dos Speedmaster 3510."""
+    if meta_get("bond41_2512"):
+        return
+    md.adicionar("Omega", "Seamaster 2531.80", om.OMEGA_REF_MAX_BRL["351050"], quem="Ezi")
+    meta_set("bond41_2512", "1")
+
+
 async def main():
     modelos_2512()
+    bond41_2512()
     try:
         marcar_keywords_existentes()
         limpar_lixo_painel()
