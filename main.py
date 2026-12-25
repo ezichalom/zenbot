@@ -38,6 +38,7 @@ import cartier as ct
 import jaeger as jl
 import panerai as pn
 import tag as tg
+import modelos as md
 from acessorios import eh_acessorio, normaliza, classificar
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -237,6 +238,7 @@ cursor.execute("CREATE INDEX IF NOT EXISTS idx_price_history_kw ON price_history
 cursor.execute("DELETE FROM price_history WHERE ts < ?",
                ((datetime.now(timezone.utc) - timedelta(days=90)).isoformat(),))
 conn.commit()
+md.iniciar(conn)     # modelos adicionados pelo Telegram (/add)
 
 def meta_get(k):
     cursor.execute("SELECT v FROM meta WHERE k=?", (k,))
@@ -374,11 +376,12 @@ def listar_oportunidades():
     out = []
     for row in cursor.fetchall():
         d = dict(zip(cols, row))
+        d["da_lista"] = md.eh_da_lista(d["marca"], d["linha"])
         # Linha Cartier pausada fica no banco, mas não aparece no painel.
-        if d["marca"] == "Cartier" and d["linha"] and d["linha"] not in ct.CARTIER_LINHAS_ATIVAS:
+        if d["marca"] == "Cartier" and d["linha"] and d["linha"] not in ct.CARTIER_LINHAS_ATIVAS and not d["da_lista"]:
             continue
         # Grand Seiko desligado: some do painel (fica no banco, volta se religar).
-        if d["marca"] == "Grand Seiko" and not GS_ATIVO:
+        if d["marca"] == "Grand Seiko" and not GS_ATIVO and not d["da_lista"]:
             continue
         d["loja"] = d["uid"].split(":", 1)[0]
         d["lance_brl"] = int(d["lance_jpy"] * JPY_TO_BRL) if d["lance_jpy"] else None
@@ -420,15 +423,97 @@ def marcar_lixo(uid, quem, origem):
     log.info("👎 Lixo (%s, %s): %s — %s", origem, quem, uid, (row[2] or row[1] or "")[:60])
 
 
+# ── Modelos pelo Telegram: /add, /modelos, /remover (ver modelos.py) ──
+_MODELO_NOVO = asyncio.Event()     # acorda o search_loop pra buscar na hora
+
+
+def _lista_modelos_txt():
+    ms = md.listar()
+    if not ms:
+        return "Nenhum modelo na lista ainda.\n\n" + md.AJUDA
+    return ("📋 Modelos adicionados por aqui:\n\n"
+            + "\n".join(f"{i}. {m['marca']} {m['nome']} — até R$ {md.fmt(m['teto'])}"
+                        for i, m in enumerate(ms, 1))
+            + "\n\n/remover e o número tira da lista.")
+
+
+def tirar_modelo(m):
+    """Sai da busca, dos avisos e do painel. O 'seen' fica."""
+    cursor.execute("SELECT id, title FROM auctions")
+    leiloes = [(i,) for i, t in cursor.fetchall() if (md.casar(t) or {}).get("id") == m["id"]]
+    cursor.executemany("DELETE FROM auctions WHERE id=?", leiloes)
+    cursor.execute("DELETE FROM oportunidades WHERE marca=? AND linha=?", (m["marca"], m["nome"]))
+    conn.commit()
+    md.remover(m)
+
+
+async def tratar_comando(msg):
+    """Só responde no grupo e no privado já configurados no Railway."""
+    chat = str(msg.chat_id)
+    if chat not in {str(CHAT_ID), str(CHAT_ID_PRIVADO)}:
+        return
+    cmd, _, resto = msg.text.strip().replace("\n", " \n", 1).partition(" ")
+    cmd, resto = cmd.split("@")[0].lower(), resto.strip()
+    quem = (msg.from_user.first_name if msg.from_user else None) or "Telegram"
+
+    if cmd in ("/add", "/adicionar"):
+        linhas = [x.strip() for x in resto.splitlines() if x.strip()]
+        if not linhas:
+            await safe_message(chat_id=chat, text=md.AJUDA)
+            return
+        out, algum = [], False
+        for x in linhas[:20]:
+            try:
+                m, novo = md.adicionar(*md.interpretar(re.sub(r"^/add(?:@\w+)?\s+", "", x)), quem=quem, chat=chat)
+            except md.Erro as e:
+                out.append(f"❌ {e}")
+                continue
+            algum = True
+            out.append(f"✅ {m['marca']} {m['nome']} — até R$ {md.fmt(m['teto'])}"
+                       + ("" if novo else " (teto atualizado)"))
+            if not md.tem_nome_jp(m):
+                out.append("   ⚠️ Não sei esse nome em japonês, então pode escapar anúncio. "
+                           "Com a referência fica melhor.")
+        if algum:
+            out.append("\nVou buscar agora e já te digo o que está à venda.")
+            _MODELO_NOVO.set()
+        await safe_message(chat_id=chat, text="\n".join(out))
+    elif cmd in ("/modelos", "/lista"):
+        await safe_message(chat_id=chat, text=_lista_modelos_txt())
+    elif cmd in ("/remover", "/remove"):
+        m = md.achar(resto)
+        if not m:
+            await safe_message(chat_id=chat, text="Não achei esse modelo.\n\n" + _lista_modelos_txt())
+            return
+        tirar_modelo(m)
+        await safe_message(chat_id=chat, text=f"🗑 {m['marca']} {m['nome']} saiu da busca, dos avisos e do painel.")
+    elif cmd in ("/ajuda", "/help", "/start"):
+        await safe_message(chat_id=chat, text=md.AJUDA)
+
+
+async def registrar_comandos():
+    """Faz os comandos aparecerem no menu "/" do Telegram."""
+    from telegram import BotCommand
+    try:
+        await bot.set_my_commands([
+            BotCommand("add", "Adicionar modelo: marca, modelo e teto"),
+            BotCommand("modelos", "Ver os modelos adicionados"),
+            BotCommand("remover", "Tirar um modelo da lista"),
+            BotCommand("ajuda", "Como usar")])
+    except Exception as e:
+        log.warning("Não consegui registrar o menu de comandos: %s", e)
+
+
 async def escutar_botoes():
     """Recebe os toques no botão 👎 Lixo do Telegram (long polling)."""
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup
     offset = int(meta_get("tg_offset") or 0) or None
+    await registrar_comandos()
     webhook_limpo = False
     while True:
         try:
             ups = await bot.get_updates(offset=offset, timeout=25, read_timeout=40,
-                                        allowed_updates=["callback_query"])
+                                        allowed_updates=["callback_query", "message"])
         except Exception as e:
             txt = str(e).lower()
             if "webhook" in txt and not webhook_limpo:
@@ -441,6 +526,12 @@ async def escutar_botoes():
         for u in ups:
             offset = u.update_id + 1
             meta_set("tg_offset", str(offset))
+            if u.message and (u.message.text or "").startswith("/"):
+                try:
+                    await tratar_comando(u.message)
+                except Exception as e:
+                    log.warning("Comando do Telegram falhou (%s).", e)
+                continue
             q = u.callback_query
             if not q or not (q.data or "").startswith("lx:"):
                 continue
@@ -607,14 +698,15 @@ def limpar_lixo_painel():
     cursor.executemany("DELETE FROM auctions WHERE id=?", [(u,) for u in lixo + pecas])
     log.info("Painel: %s viraram 'peças e acessórios'.", len(pecas))
     # Omega de linha desligada (hoje só Speedmaster fica)
+    _ficam = list(om.OMEGA_LINHAS_ATIVAS) + [m["nome"] for m in md.listar()]
     cursor.execute("""DELETE FROM oportunidades WHERE marca='Omega'
                       AND linha IS NOT NULL AND linha NOT IN ({})""".format(
-                      ",".join("?" * len(om.OMEGA_LINHAS_ATIVAS))), tuple(om.OMEGA_LINHAS_ATIVAS))
+                      ",".join("?" * len(_ficam))), _ficam)
     fora_linha = cursor.rowcount
     # e para de avisar "leilão encerrando" dessas linhas
     cursor.execute("SELECT id, title FROM auctions")
     sai = [i for i, tit in cursor.fetchall()
-           if om.is_omega(normaliza(tit)) and om._linha_por_texto(normaliza(tit))[0] not in om.OMEGA_LINHAS_ATIVAS
+           if not md.casar(tit) and om.is_omega(normaliza(tit)) and om._linha_por_texto(normaliza(tit))[0] not in om.OMEGA_LINHAS_ATIVAS
            and not om._linha(om._detect_ref(normaliza(tit))) in om.OMEGA_LINHAS_ATIVAS]
     if not CARTIER_ATIVO:
         cursor.execute("SELECT id, title FROM auctions")
@@ -1204,7 +1296,11 @@ def fetch_keyword(keyword, page=1):
     # geral de compra do GS. O gs_evaluate() faz a triagem fina depois.
     is_gs_kw = keyword in gs.GS_KEYWORDS
     is_om_kw = keyword in om.OMEGA_KEYWORDS
-    if is_gs_kw:
+    teto_lista = md.teto_da_busca(keyword)
+    if teto_lista:
+        min_p = None
+        max_p = round(teto_lista / JPY_TO_BRL)
+    elif is_gs_kw:
         min_p = None
         max_p = int(gs.GS_MAX_COMPRA_BRL / gs.JPY_TO_BRL)   # ~R$10.000 em ¥
     elif is_om_kw:
@@ -1338,17 +1434,26 @@ async def processar_produto(p, k, silencioso=False):
         return False
     desc = p["raw"].get("description", "")
     # Grand Seiko, Omega e Cartier têm avaliação própria (categorias separadas).
-    gs_data = gs.gs_evaluate(p["title"], p["price"], desc, is_auction=_is_auction) if GS_ATIVO else None
+    # Modelo adicionado pelo Telegram passa na frente do módulo da marca. Com
+    # referência, o teto da lista é o que vale (não cai no teto do módulo).
+    _mod = md.casar(p["title"])
+    md_data = md.avaliar(_mod, p["title"], p["price"], is_auction=_is_auction) if _mod else None
+    is_md = md_data is not None
+    if _mod and _mod["ref"] and not is_md:
+        if _is_auction:
+            remove_auction(f'{p["storeName"]}:{p["sku"]}')
+        return False
+    gs_data = gs.gs_evaluate(p["title"], p["price"], desc, is_auction=_is_auction) if (GS_ATIVO and not is_md) else None
     is_gs = gs_data is not None
-    om_data = None if (is_gs or not OMEGA_ATIVO) else om.omega_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
+    om_data = None if (is_md or is_gs or not OMEGA_ATIVO) else om.omega_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
     is_om = om_data is not None
-    ct_data = None if (is_gs or is_om or not CARTIER_ATIVO) else ct.cartier_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
+    ct_data = None if (is_md or is_gs or is_om or not CARTIER_ATIVO) else ct.cartier_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
     is_ct = ct_data is not None
-    jl_data = None if (is_gs or is_om or is_ct or not JLC_ATIVO) else jl.jlc_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
+    jl_data = None if (is_md or is_gs or is_om or is_ct or not JLC_ATIVO) else jl.jlc_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
     is_jl = jl_data is not None
-    tg_data = None if (is_gs or is_om or is_ct or is_jl or not TAG_ATIVO) else tg.tag_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
+    tg_data = None if (is_md or is_gs or is_om or is_ct or is_jl or not TAG_ATIVO) else tg.tag_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
     is_tg = tg_data is not None
-    pn_data = None if (is_gs or is_om or is_ct or is_jl or is_tg or not PANERAI_ATIVO) else pn.panerai_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
+    pn_data = None if (is_md or is_gs or is_om or is_ct or is_jl or is_tg or not PANERAI_ATIVO) else pn.panerai_evaluate(p["title"], p["price"], desc, is_auction=_is_auction)
     is_pn = pn_data is not None
 
     uid    = f'{p["storeName"]}:{p["sku"]}'
@@ -1356,7 +1461,7 @@ async def processar_produto(p, k, silencioso=False):
 
     # Não é relógio das marcas com módulo: pode ser PEÇA/original (vai pra
     # aba própria) ou LIXO (descarta). Relógio Bvlgari segue pro valid().
-    if not (is_gs or is_om or is_ct or is_jl or is_tg or is_pn):
+    if not (is_md or is_gs or is_om or is_ct or is_jl or is_tg or is_pn):
         _cat, _ = classificar(p["title"])
         if _cat == "peca":
             if _is_auction:
@@ -1368,7 +1473,7 @@ async def processar_produto(p, k, silencioso=False):
             return False
 
     # Se não é GS/Omega/Cartier/JLC, aplica o filtro normal (Bvlgari).
-    if not is_gs and not is_om and not is_ct and not is_jl and not is_tg and not is_pn and not valid(p["title"], desc, p["price"], is_auction=_is_auction):
+    if not is_md and not is_gs and not is_om and not is_ct and not is_jl and not is_tg and not is_pn and not valid(p["title"], desc, p["price"], is_auction=_is_auction):
         if _is_auction:
             remove_auction(uid)   # lance passou do teto: para de avisar
         return False
@@ -1418,14 +1523,18 @@ async def processar_produto(p, k, silencioso=False):
 
     # Leilão começa em ¥1: lance bem abaixo do teto no começo não diz nada
     # sobre o preço final → ACOMPANHAR em vez de PRIORIDADE (16/12).
-    _dados = gs_data or om_data or ct_data or jl_data or tg_data or pn_data
+    _dados = md_data or gs_data or om_data or ct_data or jl_data or tg_data or pn_data
     if _is_auction and _dados and _dados.get("classificacao") == "PRIORIDADE":
         _mc = "Grand Seiko" if is_gs else "Omega" if is_om else "Cartier" if is_ct else "Jaeger-LeCoultre" if is_jl else "Tag Heuer" if is_tg else "Panerai"
-        _teto = teto_de(_mc, _dados.get("ref"), _dados.get("linha") or _mc)
+        _teto = md_data["teto"] if is_md else teto_de(_mc, _dados.get("ref"), _dados.get("linha") or _mc)
         if _teto and p["price"] * JPY_TO_BRL < LANCE_BAIXO_PCT * _teto:
             _dados["classificacao"] = "ACOMPANHAR"
 
-    if is_gs:
+    if is_md:
+        _marca, _ref, _status, _venda = md_data["marca"], None, md_data["classificacao"], None
+        _linha = md_data["linha"]
+        envio = send_jlc_item(p, md_data, titulo=_marca.upper())
+    elif is_gs:
         _marca, _ref, _status, _venda = "Grand Seiko", gs_data.get("ref"), gs_data.get("classificacao"), gs_data.get("sell_range")
         _linha = "Grand Seiko"
         envio = send_gs_item(p, gs_data)
@@ -1473,6 +1582,7 @@ async def processar_produto(p, k, silencioso=False):
             tipo=_tipo, status=_status, venda=_venda,
             foto=p.get("image"), url=build_link(p),
             linha=_linha or linha_de(_marca, p["title"]),
+            teto_brl=md_data["teto"] if is_md else None,
             fim=p["auctionEndTime"].isoformat() if p.get("auctionEndTime") else None,
             alertado=not silencioso, titulo_orig=p["title"],
         )
@@ -1483,6 +1593,77 @@ async def processar_produto(p, k, silencioso=False):
     if not silencioso:
         await asyncio.sleep(3)   # respiro entre mensagens (evita flood control)
     return True
+
+
+async def buscar_modelos_novos():
+    """Busca na hora os modelos recém-adicionados. O que já está à venda vai pro
+    painel e sai num resumo só (sem alertar um por um). Se a busca falhar, o
+    modelo continua pendente e tenta de novo no próximo ciclo."""
+    for m in md.pendentes():
+        achados = {}
+        try:
+            for k in m["keywords"]:
+                for pg in range(1, DEEP_PAGES + 1):
+                    prods = await asyncio.to_thread(fetch_keyword, k, pg)
+                    if not prods:
+                        break
+                    _hb_stats["ok"] += 1
+                    _hb_stats["last_ok_ts"] = _time.time()
+                    for p in prods:
+                        x = md.casar(p["title"])
+                        if not x or x["id"] != m["id"] or vendido(p):
+                            continue
+                        dados = md.avaliar(x, p["title"], p["price"], is_auction=p.get("bids") is not None)
+                        if not dados:
+                            continue
+                        uid = f'{p["storeName"]}:{p["sku"]}'
+                        # Visto antes (quando a linha estava ligada) mas fora do painel: volta,
+                        # a não ser que alguém tenha marcado 👎 Lixo.
+                        if seen(uid) and not cursor.execute(
+                                "SELECT 1 FROM oportunidades WHERE uid=? UNION SELECT 1 FROM feedback WHERE uid=?",
+                                (uid, uid)).fetchone():
+                            cursor.execute("DELETE FROM seen WHERE id=?", (uid,))
+                            cursor.execute("DELETE FROM seen_content WHERE fp=?",
+                                           (content_fingerprint(p["title"], p["price"]),))
+                            conn.commit()
+                        await processar_produto(p, k, silencioso=True)
+                        if cursor.execute("SELECT 1 FROM oportunidades WHERE uid=?", (uid,)).fetchone():
+                            cursor.execute("UPDATE oportunidades SET linha=?, teto_brl=? WHERE uid=?",
+                                           (m["nome"], m["teto"], uid))
+                            conn.commit()
+                            achados[uid] = (p, dados)
+                    await asyncio.sleep(3)
+        except Exception as e:
+            _hb_stats["erros"] += 1
+            log.warning("Modelo novo %s %s: busca falhou (%s); tento no próximo ciclo.", m["marca"], m["nome"], e)
+            continue
+        for k in m["keywords"]:
+            meta_set("kw:" + k, datetime.now(timezone.utc).isoformat())
+        # removido ou com teto mudado durante a busca: não responde com dado velho
+        atual = next((x for x in md.listar() if x["id"] == m["id"]), None)
+        if not atual:
+            cursor.execute("DELETE FROM oportunidades WHERE marca=? AND linha=?", (m["marca"], m["nome"]))
+            conn.commit()
+            continue
+        if atual["teto"] != m["teto"]:
+            _MODELO_NOVO.set()
+            continue
+        md.concluir(m)
+        fixos = sorted((v for v in achados.values() if v[0].get("bids") is None and v[1]["classificacao"] != "JUNK"),
+                       key=lambda v: v[0]["price"])
+        n_lei = sum(1 for v in achados.values() if v[0].get("bids") is not None)
+        log.info("Modelo novo %s %s: %s à venda, %s leilões.", m["marca"], m["nome"], len(achados) - n_lei, n_lei)
+        txt = f"🆕 {m['marca']} {m['nome']} — até R$ {md.fmt(m['teto'])}\n\n"
+        if achados:
+            txt += (f"À venda agora dentro do teto: {len(achados) - n_lei} em preço fixo e {n_lei} em leilão. "
+                    f"Está tudo no painel.\n")
+            if fixos:
+                txt += "\nMais baratos:\n" + "\n".join(
+                    f"• R$ {md.fmt(d['preco_brl'])} — {build_link(p)}" for p, d in fixos[:3]) + "\n"
+        else:
+            txt += "Nada à venda dentro do teto agora.\n"
+        txt += "\nDaqui pra frente, aviso aqui quando aparecer um novo."
+        await safe_message(chat_id=m["chat"] or CHAT_ID, text=txt, disable_web_page_preview=True)
 
 
 async def search_loop():
@@ -1502,7 +1683,11 @@ async def search_loop():
             log.info("Ciclo %s: varredura profunda (páginas 1-%s)%s.", ciclo, DEEP_PAGES,
                      " — 1ª vez, páginas extras vão só pro painel" if semente else "")
 
-        for k in KEYWORDS:
+        await buscar_modelos_novos()
+        for k in KEYWORDS + [x for m in md.listar() for x in m["keywords"]]:
+            if _MODELO_NOVO.is_set():     # /add no meio do ciclo: passa na frente
+                _MODELO_NOVO.clear()
+                await buscar_modelos_novos()
             kw_ok = False
             for pg in paginas:
                 try:
@@ -1602,7 +1787,14 @@ async def search_loop():
         except Exception as e:
             log.warning("Faxina do painel falhou: %s", e)
         log.info("Ciclo %s completo. Próximo em %ss.", ciclo, POLL_INTERVAL)
-        await asyncio.sleep(POLL_INTERVAL)
+        fim_espera = _time.time() + POLL_INTERVAL
+        while (falta := fim_espera - _time.time()) > 0:
+            try:
+                await asyncio.wait_for(_MODELO_NOVO.wait(), falta)
+            except asyncio.TimeoutError:
+                break
+            _MODELO_NOVO.clear()
+            await buscar_modelos_novos()
 
 
 # ─────────────────────────────────────────────
@@ -1679,9 +1871,10 @@ async def auction_monitor_loop():
 
             if not end_time_str:
                 continue
-            if ct.linha_pausada(title):   # linha desligada: não avisa "encerrando"
+            _da_lista = md.casar(title or "") is not None
+            if not _da_lista and ct.linha_pausada(title):   # linha desligada: não avisa "encerrando"
                 continue
-            if not GS_ATIVO and gs.is_grand_seiko(normaliza(title or "")):
+            if not _da_lista and not GS_ATIVO and gs.is_grand_seiko(normaliza(title or "")):
                 continue                  # Grand Seiko desligado: idem
 
             try:
@@ -1857,7 +2050,17 @@ async def start_web_server():
     log.info("Servidor web ativo na porta %s (/dados.json).", port)
 
 
+def modelos_2512():
+    """Uma vez: primeiros modelos da lista, pedidos pelo Ezi em 25/12/2026."""
+    if meta_get("modelos_2512"):
+        return
+    md.adicionar("Omega", "Seamaster 2561.80", 7000, quem="Ezi")
+    md.adicionar("Omega", "Seamaster 2531.80", 8000, quem="Ezi")
+    meta_set("modelos_2512", "1")
+
+
 async def main():
+    modelos_2512()
     try:
         marcar_keywords_existentes()
         limpar_lixo_painel()
