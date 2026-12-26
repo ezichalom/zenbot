@@ -1421,6 +1421,69 @@ def vendido(p):
     return False
 
 
+# ── SnkrDunk: a busca não diz se já vendeu; só a página do anúncio diz ──
+# 26/12/2026: "この商品は別サービスで売り切れました" (ícone deemed-sale). Os "Sold out"
+# de outros tamanhos/anúncios na mesma página NÃO contam.
+_SNKR_VENDIDO = re.compile(r"deemed-sale|この商品は[^<\"]{0,30}売り切れ")
+SNKR_RECHECAR_H = 12        # anúncio que está no painel é conferido a cada 12h
+SNKR_POR_CICLO = 40
+_snkr_stats = {"a_venda": 0, "vendidos": 0, "sem_resposta": 0, "ultimo_erro": None}
+
+
+def _snkr_pagina(url):
+    """True = vendido, False = à venda, None = não deu pra saber."""
+    import requests
+    try:
+        r = requests.get(url, timeout=15, headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                          "(KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+            "Accept-Language": "ja"})
+        if r.status_code in (404, 410):
+            return True
+        r.raise_for_status()
+        r.encoding = "utf-8"
+        if _SNKR_VENDIDO.search(r.text):
+            return True
+        if "¥" not in r.text and "￥" not in r.text:     # página sem o anúncio (bloqueio/erro)
+            raise ValueError("página sem preço")
+        return False
+    except Exception as e:
+        _snkr_stats["ultimo_erro"] = str(e)[:120]
+        return None
+
+
+async def snkr_vendido(url):
+    v = await asyncio.to_thread(_snkr_pagina, url) if (url or "").startswith("https://snkrdunk.com/") else None
+    _snkr_stats["sem_resposta" if v is None else "vendidos" if v else "a_venda"] += 1
+    await asyncio.sleep(1.5)
+    return v
+
+
+async def faxina_snkr():
+    """Tira do painel os anúncios da SnkrDunk que já venderam."""
+    agora = _time.time()
+    n = saiu = 0
+    for uid, url in cursor.execute(
+            "SELECT uid, url FROM oportunidades WHERE uid LIKE 'SnkrDunk:%' ORDER BY ts DESC").fetchall():
+        if agora - float(meta_get("snkr:" + uid) or 0) < SNKR_RECHECAR_H * 3600:
+            continue
+        if n >= SNKR_POR_CICLO:
+            break
+        n += 1
+        v = await snkr_vendido(url)
+        if v is None:
+            continue
+        if v:
+            cursor.execute("DELETE FROM oportunidades WHERE uid=?", (uid,))
+            cursor.execute("DELETE FROM meta WHERE k=?", ("snkr:" + uid,))
+            conn.commit()
+            saiu += 1
+        else:
+            meta_set("snkr:" + uid, agora)
+    if n:
+        log.info("SnkrDunk: %s conferidos, %s já vendidos saíram do painel.", n, saiu)
+
+
 async def processar_produto(p, k, silencioso=False):
     """Avalia um anúncio e alerta se for novo. Devolve True se era novo.
 
@@ -1487,6 +1550,13 @@ async def processar_produto(p, k, silencioso=False):
         # Preço fixo já visto: compara com o último preço registrado.
         prev = get_sku_price(uid)
         if prev is not None and p["price"] < prev:
+            if source == "snkrdunk":
+                v = await snkr_vendido(build_link(p))
+                if v:
+                    cursor.execute("DELETE FROM oportunidades WHERE uid=?", (uid,))
+                    set_sku_price(uid, p["price"])
+                    return False
+                silencioso = silencioso or v is None
             if not silencioso:
                 _tk = _ALERTA_UID.set(uid)
                 try:
@@ -1510,6 +1580,17 @@ async def processar_produto(p, k, silencioso=False):
     if source != "yahooauction" and seen_content_fp(fp):
         save(uid)  # marca o sku pra não reprocessar, mas não alerta
         return False
+
+    if source == "snkrdunk":
+        v = await snkr_vendido(build_link(p))
+        if v:
+            save(uid)
+            _hb_stats["vendidos"] = _hb_stats.get("vendidos", 0) + 1
+            return False
+        if v is None:            # não deu pra conferir: só painel, sem Telegram
+            silencioso = True
+        else:
+            meta_set("snkr:" + uid, _time.time())
 
     save(uid)
     save_content_fp(fp)
@@ -1683,6 +1764,11 @@ async def search_loop():
             log.info("Ciclo %s: varredura profunda (páginas 1-%s)%s.", ciclo, DEEP_PAGES,
                      " — 1ª vez, páginas extras vão só pro painel" if semente else "")
 
+        if ciclo == 1:      # ao subir, limpa os vendidos sem esperar o ciclo inteiro
+            try:
+                await faxina_snkr()
+            except Exception as e:
+                log.warning("Faxina da SnkrDunk falhou: %s", e)
         await buscar_modelos_novos()
         for k in KEYWORDS + [x for m in md.listar() for x in m["keywords"]]:
             if _MODELO_NOVO.is_set():     # /add no meio do ciclo: passa na frente
@@ -1784,6 +1870,7 @@ async def search_loop():
         _hb_stats["last_cycle_ts"] = _time.time()
         try:
             limpar_antigos()
+            await faxina_snkr()
         except Exception as e:
             log.warning("Faxina do painel falhou: %s", e)
         log.info("Ciclo %s completo. Próximo em %ss.", ciclo, POLL_INTERVAL)
@@ -1937,6 +2024,7 @@ async def start_web_server():
             "segundos_no_ar": int(agora - _hb_stats["inicio"]),
             "erros_desde_heartbeat": _hb_stats["erros"],
             "banco_mb": round(os.path.getsize(DB_PATH) / 1e6, 1) if os.path.exists(DB_PATH) else None,
+            "snkrdunk": _snkr_stats,
             "itens_no_painel": cursor.execute("SELECT COUNT(*) FROM oportunidades").fetchone()[0],
         })
         return web.Response(text=corpo, content_type="application/json",
